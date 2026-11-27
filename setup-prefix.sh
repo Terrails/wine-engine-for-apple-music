@@ -68,7 +68,7 @@ trap 'exit 143' TERM
 
 # ---- preflight ----
 missing=
-for t in wine wineboot wineserver winegcc widl winetricks unzip curl sha256sum cc make; do
+for t in wine wineboot wineserver winegcc widl winetricks unzip curl sha256sum cc make flock; do
     command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
 done
 command -v pactl >/dev/null 2>&1 || command -v pipewire-pulse >/dev/null 2>&1 ||
@@ -94,8 +94,9 @@ if [ -n "$CHECK" ]; then
     echo "all requirements found" >&2
     exit 0
 fi
-if am_busy; then
-    die "the service or the agent is running; stop it first: bin/amctl quit"
+# the prefix's lock (bin/amd-env.sh am_lock) until the end; fd 9 is closed for every Wine program
+if am_busy || ! am_lock 0; then
+    die "the service, the agent or another script is running in $AM_PREFIX; stop it first: bin/amctl quit"
 fi
 
 # ---- the package ----
@@ -192,20 +193,20 @@ mkdir -p "$(dirname "$AM_PREFIX")"
 # program this script starts, and in the prefix itself for later runs.
 export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 STEP="creating the prefix (wineboot)"
-[ -d "$WINEPREFIX/drive_c" ] || WINEDEBUG=-all wineboot -i
+[ -d "$WINEPREFIX/drive_c" ] || WINEDEBUG=-all wineboot -i 9>&-
 STEP="wine reg add: winemenubuilder.exe disabled"
-WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\DllOverrides' /v winemenubuilder.exe /d '' /f >/dev/null 2>&1
+WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\DllOverrides' /v winemenubuilder.exe /d '' /f >/dev/null 2>&1 9>&-
 # Official/community components first, so everything below runs against the final layout.
 # sandbox: unlink the prefix's Documents/Music/... from the real home and drop the Z: drive, so
 # the app's library ("Music\Apple Music") and anything else it writes stay inside the prefix.
 # The steps below therefore pass only C: paths to Wine programs.
 STEP="winetricks -q vcrun2022 dxvk"
-WINEDEBUG=-all winetricks -q vcrun2022 dxvk
+WINEDEBUG=-all winetricks -q vcrun2022 dxvk 9>&-
 STEP="winetricks -q sandbox"
-WINEDEBUG=-all winetricks -q sandbox
+WINEDEBUG=-all winetricks -q sandbox 9>&-
 # no "program crashed" dialog: crashes are in the logs
 STEP="wine reg add: crash dialog off"
-WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null 2>&1
+WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null 2>&1 9>&-
 # No Bluetooth driver: winebth.sys records every device the host sees under
 # HKLM\System\CurrentControlSet\Enum\WINEBTH and never forgets one; with randomised BLE addresses
 # around, that grows to thousands of devices and tens of MB of system.reg. wineserver rewrites the
@@ -213,8 +214,8 @@ WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t R
 # (seconds under load). The agent needs no Bluetooth. Services\winebth Start=4 does not stop it
 # (it is a PnP bus driver); a disabled DLL override does. Already recorded devices are deleted.
 STEP="wine reg add: winebth.sys disabled"
-WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\DllOverrides' /v winebth.sys /d '' /f >/dev/null 2>&1
-WINEDEBUG=-all wine reg delete 'HKLM\System\CurrentControlSet\Enum\WINEBTH' /f >/dev/null 2>&1 || true
+WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\DllOverrides' /v winebth.sys /d '' /f >/dev/null 2>&1 9>&-
+WINEDEBUG=-all wine reg delete 'HKLM\System\CurrentControlSet\Enum\WINEBTH' /f >/dev/null 2>&1 9>&- || true
 
 # ---- the app ----
 say "installing the app into $APPDIR"
@@ -227,7 +228,7 @@ cp -a "$STAGE/." "$APPDIR/"
 # (IInspectable/IAsyncInfo proxy/stubs, which Wine registers none of), amcertreq.dll,
 # webauthn/bcp47mrm stubs; all built above, so it only installs them
 say "installing the shims (shim/install.sh)"
-AM_SHIMS_BUILT=1 "$ROOT/shim/install.sh"
+AM_SHIMS_BUILT=1 AM_LOCK_HELD=1 "$ROOT/shim/install.sh"
 
 # COM activation of the agent from a client:
 # - Apple's proxy DLL imports rpcrt4!NdrStubCall3, which Wine lacks; NdrStubCall2 has the same
@@ -245,14 +246,14 @@ mkdir -p "$WINEPREFIX/drive_c/windows/temp"
 "$AM_PYTHON" -I "$ROOT/tools/genagentreg.py" "$STAGE/AppxManifest.xml" \
     "$WINEPREFIX/drive_c/windows/temp/agent.reg"   # imported from C:, no Z: drive once sandboxed
 STEP="wine regedit: agent.reg"
-WINEDEBUG=-all wine regedit /S 'C:\windows\temp\agent.reg' 2>/dev/null
+WINEDEBUG=-all wine regedit /S 'C:\windows\temp\agent.reg' 2>/dev/null 9>&-
 
 # Apple Root CA into the prefix's trusted roots (replaces an existing copy)
 say "adding the Apple Root CA to the prefix"
 cp "$ROOT/build/addroot.exe" "$CA" "$WINEPREFIX/drive_c/windows/temp/"
-WINEDEBUG=-all wine 'C:\windows\temp\addroot.exe' 'C:\windows\temp\AppleIncRootCertificate.cer'
+WINEDEBUG=-all wine 'C:\windows\temp\addroot.exe' 'C:\windows\temp\AppleIncRootCertificate.cer' 9>&-
 
-wineserver -k 2>/dev/null || true
+wineserver -k 2>/dev/null 9>&- || true
 cat <<EOF
 done: $AM_PREFIX
 next:

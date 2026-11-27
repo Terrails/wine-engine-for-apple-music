@@ -10,7 +10,7 @@
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 . "$ROOT/bin/amd-env.sh"
 set -e
-if am_busy; then echo "the service or the agent is running; stop it first: bin/amctl quit" >&2; exit 1; fi
+if am_busy || ! am_lock 0; then echo "the service, the agent or another script is running in $AM_PREFIX; stop it first: bin/amctl quit" >&2; exit 1; fi
 am_need_app
 am_logs
 am_build
@@ -19,8 +19,8 @@ am_install amd.exe
 cd "$APPDIR"
 unset AM_OSLOG_ARGS AM_DIALOG_AUTO AM_TEST_USER AM_TEST_PASS
 set +e
-AM_ACCEPT_WELCOME=1 WINEDEBUG=err timeout "${1:-900}" wine amd.exe signin > "$LOGS/signin.log" 2>&1
+AM_ACCEPT_WELCOME=1 WINEDEBUG=err timeout "${1:-900}" wine amd.exe signin > "$LOGS/signin.log" 2>&1 9>&-
 rc=$?
 echo "exit=$rc (0 = signed in)"
-wineserver -k 2>/dev/null
+wineserver -k 2>/dev/null 9>&-
 exit $rc

@@ -16,20 +16,22 @@ ROOT="$(dirname "$HERE")"
 . "$ROOT/bin/amd-env.sh"
 export AM_PREFIX
 [ -d "$APPDIR" ] || { echo "no app in $APPDIR (run setup-prefix.sh first)" >&2; exit 1; }
-if am_busy; then
-    echo "the service or the agent is running; stop it first: bin/amctl quit" >&2
+# setup-prefix.sh holds the prefix's lock already (AM_LOCK_HELD=1)
+if am_busy || ! am_lock 0; then
+    echo "the service, the agent or another script is running in $AM_PREFIX; stop it first: bin/amctl quit" >&2
     exit 1
 fi
 [ "${AM_SHIMS_BUILT-}" = 1 ] || "$HERE/ampkg/build.sh"
 cp -f "$HERE/ampkg/ampkg.dll" "$APPDIR/"
 echo "ampkg installed"
-"$HERE/build.sh"
-"$HERE/ps/build.sh"
+# both register with Wine; fd 9 (the lock) stays out of Wine
+"$HERE/build.sh" 9>&-
+"$HERE/ps/build.sh" 9>&-
 [ "${AM_SHIMS_BUILT-}" = 1 ] || "$HERE/build-stubs.sh"
 for d in webauthn bcp47mrm; do
     cp -f "$HERE/$d/$d.dll" "$AM_PREFIX/drive_c/windows/system32/"
 done
 echo "webauthn, bcp47mrm installed"
 cp -f "$HERE/certreq/amcertreq.dll" "$AM_PREFIX/drive_c/windows/system32/"
-WINEPREFIX="$AM_PREFIX" WINEDEBUG=-all wine regsvr32 /s amcertreq.dll
+WINEPREFIX="$AM_PREFIX" WINEDEBUG=-all wine regsvr32 /s amcertreq.dll 9>&-
 echo "amcertreq installed"
