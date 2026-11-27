@@ -43,6 +43,7 @@ Minimum, in short:
 | `winetricks` | installs `vcrun2022`, `dxvk` and the `sandbox` setting into the prefix | tested: 20260125. Old distribution packages may fail to download components. |
 | Python 3 with `dnfile` and `pefile` (`requirements.txt`) | the WinRT metadata code generator and the PE patching tools | tested: Python 3.14 with the pinned dnfile 0.18.0 and pefile 2024.8.26. Older Python versions are untested. |
 | `unzip`, `curl`, `sha256sum` | unpacking the MSIX and the NuGet metadata, downloads, checksums | any |
+| `flock` (util-linux) | the per-prefix lock of `bin/amd` and the scripts that change the prefix | any; part of the base system on most distributions |
 | `git` | cloning | any |
 | Node.js | only for UIs such as the Sidra fork and for the [mock service](api.md#mock-service) in `test/` (`node test/mock-daemon.mjs`) | see the UI's own instructions |
 
@@ -64,8 +65,8 @@ Why these exact pieces:
   the search.
 
 `setup-prefix.sh` checks the tools it needs (Wine and its build tools, a test compile with
-`winegcc` for the PE cross compiler, winetricks, `unzip`, `curl`, `sha256sum`, the C compiler and
-`make`, the libpulse headers, PulseAudio or PipeWire-pulse, and a Python that can import
+`winegcc` for the PE cross compiler, winetricks, `unzip`, `curl`, `sha256sum`, the C compiler,
+`make` and `flock`, the libpulse headers, PulseAudio or PipeWire-pulse, and a Python that can import
 `dnfile`) before it changes anything, and lists what is missing. To run only this check, after
 cloning (below):
 
@@ -290,7 +291,9 @@ bin/amd                      # port 7654 by default
 ```
 
 The first start after setup takes a few seconds longer. The log goes to
-`~/.local/state/wine-engine-for-apple-music/logs/amd.log` (the previous run's to `amd.prev.log`).
+`~/.local/state/wine-engine-for-apple-music/logs/amd.log` (the four runs before it to `amd.1.log`, the
+last one, up to `amd.4.log`). One service runs per prefix: a second `bin/amd` waits for the first
+to finish (up to 30 s), then gives up ([troubleshooting.md](troubleshooting.md)).
 
 In a second terminal, wait until the service reports `"ready":true` and `"signedIn":true`. If you
 set `AM_PREFIX` or `AM_PORT`, set the same values in every terminal: `bin/amctl` reads the API
@@ -327,6 +330,9 @@ bin/amctl quit                                   # ends the service, the engine 
 
 A trailing country code selects the storefront for that request (`bin/amctl play <song> <album>
 gb`); the default is `us` or `AM_STOREFRONT`. All commands: `bin/amctl` without arguments.
+`AM_WAIT=<seconds>` makes `bin/amctl` retry that long while the service is still starting or
+restarting (for example `AM_WAIT=60 bin/amctl status` right after `bin/amd &`); by default it
+fails at once.
 The API behind it: [api.md](api.md).
 
 ## Putting the commands on your PATH

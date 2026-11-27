@@ -10,6 +10,13 @@ command that runs Wine (`bin/amd`, `bin/amd-signin`, `setup-prefix.sh`, `shim/in
 `dev/*.sh` also end that prefix's Wine session; check first that the service is not in use
 (`bin/amctl status`). `bin/amctl` runs no Wine.
 
+These scripts take the prefix's lock, `$AM_PREFIX/amd.lock` (`am_lock` in `bin/amd-env.sh`, with
+`flock` on fd 9): `bin/amd` waits up to 30 s for it, the others refuse at once. Every Wine program a
+script starts gets `9>&-`, or the wineserver it spawns would inherit the lock and hold it after
+the script has ended. A script that holds the lock and calls another one sets `AM_LOCK_HELD=1` for
+it (`setup-prefix.sh` for `shim/install.sh`). The "is it running" checks (`am_pids`, `am_running`,
+`am_busy`) count only your processes that have the program mapped from this prefix's app folder.
+
 ## Requirements
 
 What you need to build and run is listed in [install.md](install.md). For development in
@@ -86,7 +93,7 @@ repository; it is produced on your machine.
 | `bin/` | `amd` (run the service), `amctl` (API client), `amd-signin`, `amd-env.sh` (sourced by all scripts: defaults, prefix, Wine session). The scripts resolve their own location, so `bin/` can be linked into `~/.local/bin` |
 | `setup-prefix.sh` | creates and completes a prefix ([install.md](install.md)) |
 | `wrapper/src/` | the service `amd.exe` (file table in [architecture.md](architecture.md)) |
-| `wrapper/pulse/ampulse.c` | `libampulse.so` |
+| `wrapper/pulse/ampulse.c` | `libampulse.so`: the stream name, the mute across tracks, and stream diagnostics (cork, underflows, write gaps, silence; `AM_AUDIO_DIAG`) |
 | `wrapper/Makefile` | builds into `wrapper/build/` |
 | `shim/` | `amshim.dll`: runtime `amshim_rt.c`, `amshim_async.c`, area helpers `amshim_<area>.{c,h}`, overrides `ov_*.c`, `classes.txt`, `amshim.spec`, `build.sh`, `install.sh` |
 | `shim/ampkg/` | `ampkg.dll`, one file per topic (overview in `ampkg.h`) |
@@ -213,12 +220,19 @@ service does. `gapmon.py` needs the service running; `disfn.py` only reads files
   the track position from the service), `GAP` (silence on the engine's own stream) and stream
   events (appearing, corking). A `SILENCE` without a `GAP` at the same moment is a dropout. It
   only reads; note that attaching a monitor to the stream causes one click itself. Run it with
-  playback routed to a null sink for unattended measurements.
+  playback routed to a null sink for unattended measurements. Without any monitor, the `ampulse:`
+  lines in `amd.log` show underflows, write gaps and silence on the stream's side
+  ([troubleshooting.md](troubleshooting.md), "Audio stream lines").
+- **`AM_AGENT_OSLOG=play`** shows only the agent's `play>` lines (with masked values for leases,
+  keys and stopping), light enough to leave on for long sessions; `AM_AGENT_OSLOG=1` shows all of
+  the agent's log ([troubleshooting.md](troubleshooting.md), "Agent log").
 
 ## The mock service
 
 `node test/mock-daemon.mjs [port=7699]` serves the API without Wine, with the token
-`mocktoken`; details in [api.md](api.md). The Sidra fork's smoke test drives its UI against
+`mocktoken`; details in [api.md](api.md). Test controls such as `POST /mock/restart` (a service
+restart), `POST /mock/enqueue-delay` (slow `/enqueue`) and `MOCK_READY_AFTER_MS` (a slow start)
+are listed there. The Sidra fork's smoke test drives its UI against
 it, silent and with hidden windows (it still needs a Wayland or X11 session).
 
 ## Editor setup (clangd)
@@ -238,6 +252,9 @@ trust winegcc's output.
   the pattern. Use a bracket pattern: `pgrep -f 'AMPLibraryAgen[t]\.exe'`. For processes in the
   prefix `ps -eo pid=,comm=` is often clearer: Wine processes show their Windows command line
   (`C:\Program Files\AppleMusic\AMPLibraryAgent.exe -Embedding`) in `ps -f` and `pgrep -f`.
+  The scripts use `am_pids <exe>` (`bin/amd-env.sh`): a bracket pattern, only your processes, and
+  only those whose `/proc/<pid>/maps` has the program from this prefix's app folder (Wine maps PE
+  images by their Unix path), so other prefixes and editors do not count.
 - **Do not trust Wine's lifetime rules to match Windows.** All three song-switch crashes came
   from objects that Windows keeps alive (or lets go of) differently ([architecture.md](architecture.md),
   "Design notes").

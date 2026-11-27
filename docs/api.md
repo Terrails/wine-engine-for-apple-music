@@ -17,7 +17,12 @@ develop against without Wine.
   `Cache-Control: no-store` and `Content-Type: application/json; charset=utf-8`.
 - Parameters are passed in the **query string**; request bodies are ignored. Values are not
   URL-decoded, which is fine for the IDs, numbers and codes the API takes.
-- The request line and headers must fit in 4 KB and arrive within 5 s in all.
+- The request line and headers must fit in 4 KB and arrive within 5 s in all. A head without
+  its closing blank line by then (also when the client closes the connection early) gets
+  `400 {"error":"incomplete request head"}`, a longer one `400 {"error":"request head too large"}`;
+  neither is run.
+- Status lines carry the standard reason phrases (`200 OK`, `202 Accepted`, `400 Bad Request`,
+  `401 Unauthorized`, `500 Internal Server Error`, `503 Service Unavailable`, ...).
 
 ## Authentication
 
@@ -69,6 +74,8 @@ main process) and never hand the token to the page.
 `autoplay`, `upNext` and `nowPlaying.queueItemId` are newer than the rest. An older service
 answers these endpoints with `404 {"error":"unknown endpoint"}` and lacks the fields, so a
 client should feature-detect them (a 404 with that body, or `upNext` missing from the status).
+The status field `duringEnqueue` is newer still: only a service that has it answers `/pause`,
+`/resume` and `/volume` while an `/enqueue` runs (see "Concurrency").
 
 Details:
 
@@ -126,8 +133,16 @@ Details:
     to the end of `next-added`, behind earlier items (measured after `queue=single`), so a UI can stay
     two items ahead and have AAC items crossfaded (see "Queue and seamless playback"). Its order
     against the rest of a `/play`'ed album is not measured.
-  - `at=end` needs the English menu title "Add to Queue", otherwise 500 `80004001`: unlike Play Next
-    it has no fallback for other UI languages, as the item in its place would be Create Station.
+  - The menu items have no IDs. The service finds them by their titles in the app's UI language
+    (looked up once with the app's own resource keys `ObjectMenu_PlayNext/Title` and
+    `ObjectMenu_AddToQueue/Title`), then by the English titles, and Play Next also by its position
+    (the item after the one naming the track).
+  - When the menu has no Add to Queue item, `at=end` runs Play Next and then moves the new item
+    behind the last song added before it (`MovePlayQueueItemsAsync`, up to 2 s more; the call inserts before the given item, so the earlier added songs are moved before the new one). The answer
+    has the same fields. If the move fails, the song is taken out again and the answer is a 500
+    with the move's `hresult` and `queueItemId` `""`.
+  - 500 `80004001` means that the menu had neither item that could be used: no Play Next (or, with
+    `at=end`, neither Add to Queue nor Play Next).
   - `upNext` shows only 5 items, so follow the item by `queueItemId`. With `""` the song may still
     have been added, so do not resend blindly.
 - **`/dequeue`**: with `id`, removes that queue item; without, every item after the current
@@ -150,6 +165,8 @@ Details:
 | Status | Body | When |
 |---|---|---|
 | 400 | `{"error":"bad request"}` | malformed request line |
+| 400 | `{"error":"incomplete request head"}` | the headers did not end (blank line) within 5 s, or the client closed before they did |
+| 400 | `{"error":"request head too large"}` | the request line and headers are longer than 4 KB |
 | 400 | `{"ok":false,"error":"need album=<id> (and song=<id> for a single song), numeric"}` | `/play` without a numeric `album`, or a non-numeric `song`, or before the main page has loaded |
 | 400 | `{"ok":false,"error":"need q=aac\|lossless\|hires"}` | `/quality` with another value, or before the playback settings exist |
 | 400 | `{"ok":false,"error":"need on=0\|1 and optionally s=<seconds 1..12>"}` | `/crossfade` with another value, or before the playback settings exist |
@@ -162,9 +179,9 @@ Details:
 | 404 | `{"error":"unknown endpoint"}` | any other path (a POST, once the player is ready; a GET gets 405, a POST before then 503) |
 | 405 | `{"error":"use POST (GET only for /status)"}` | a method other than POST (except `GET /status`) |
 | 409 | `{"ok":false,"error":"nothing playing"}` | `/enqueue` with no current item |
-| 500 | `{"ok":false,"hresult":"8000ffff"}` (plus the fields of the success response) | the engine returned a failure HRESULT (`/enqueue`: `80004001` when the song's context menu has no Play Next, or no Add to Queue) |
+| 500 | `{"ok":false,"hresult":"8000ffff"}` (plus the fields of the success response) | the engine returned a failure HRESULT (`/enqueue`: `80004001` when the song's context menu has no Play Next, or for `at=end` neither Add to Queue nor Play Next; another HRESULT when the move of the `at=end` fallback failed) |
 | 503 | `{"error":"player not ready"}` | any POST except `/quit` before the engine has a player |
-| 503 | `{"error":"the service is quitting"}` | a POST that was waiting when `/quit` ran, or an `/enqueue` that a `/quit` overtook |
+| 503 | `{"error":"the service is quitting"}` | any POST after `/quit` (amctl with `AM_WAIT` retries it), a POST that was waiting when `/quit` ran, or an `/enqueue` that a `/quit` overtook |
 | 503 | `{"error":"timed out waiting for the player thread"}` | the request was not handled within 60 s |
 
 ## Status
@@ -200,17 +217,18 @@ Details:
     { "songId": "850583587", "queueItemId": "2871", "section": "autoplay" }
   ],
   "agentHung": false,
-  "agentPhase": null
+  "agentPhase": null,
+  "duringEnqueue": false
 }
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
-| `ready` | boolean | the engine has a player object; POST commands work |
+| `ready` | boolean | the engine has a player object; POST commands work. `false` again once `/quit` is accepted (the old service answers GET `/status` for 1-2 s more, while every POST gets `503 {"error":"the service is quitting"}`) |
 | `signedIn` | boolean | an account is signed in |
 | `playing` | boolean | the player is playing |
 | `paused` | boolean | the player is paused (`playing` and `paused` are both false when stopped or loading) |
-| `volume` | number 0..1 | the engine's volume. While nothing plays: the last value `/volume` set (the engine's own reading can be stale then); before the first `/volume` after a start, that reading |
+| `volume` | number 0..1 | the engine's volume. While nothing plays: the last value `/volume` set (the engine's own reading can be stale then). The service keeps that value across restarts (`LastVolume` in the prefix's registry), sets it again at start and when a track plays at another level, and reports it from the first status on; only in a prefix where `/volume` was never sent is it the engine's reading |
 | `quality` | string | the **setting**: `aac`, `lossless`, `hires`, or `unknown` before the settings exist |
 | `nowPlaying` | object or `null` | the current item; `null` when nothing is loaded, while the item is a placeholder, or while it has no title yet (the first moments of loading) |
 | `crossfade` | object | the crossfade **setting**: `on` (boolean), `seconds` (integer); `{"on":false,"seconds":0}` before the settings exist |
@@ -218,6 +236,7 @@ Details:
 | `upNext` | array | the next items after the current one in play order, at most 5: `songId` (catalogue ID, `""` for an item the engine is still resolving), `queueItemId`, `section` (`next-added`: Play Next and Add to Queue items, `next`: the rest of the album, `autoplay`). `[]` when nothing is playing or nothing follows |
 | `agentHung` | boolean | an agent call has not returned within 5 s (playback and library calls are stuck) |
 | `agentPhase` | string or `null` | while hung: the call that is stuck, e.g. `MediaAppExecAgentCommandAsync(5045)`; `null` otherwise |
+| `duringEnqueue` | boolean | `true` in a status answered while an `/enqueue` runs, else `false`. Its presence (either value) also says that the service answers `/pause`, `/resume` and `/volume` during an `/enqueue` ("Concurrency") |
 
 `nowPlaying` fields:
 
@@ -228,9 +247,9 @@ Details:
 | `artist`, `album` | string | from the item's subtitle `<artist> — <album>`; if the subtitle has no ` — `, all of it is in `artist` and `album` is `""` |
 | `genre` | string | primary genre |
 | `releaseDate` | string | ISO 8601, may be `""` |
-| `format` | string | what is **decoded now**: `other` (= AAC), `lossless`, `hires`, `atmos`, `spatial`, `surround` |
-| `sampleRate` | string | in kHz as the app reports it, e.g. `"44.1"`; `"0"` in the first seconds |
-| `bitDepth` | string | e.g. `"24"` for hi-res; often `""` for 16-bit and 48 kHz lossless |
+| `format` | string | what is **decoded now**: `other` (= AAC), `lossless`, `hires`, `atmos`, `spatial`, `surround`; `unknown` while the app reports no sample rate yet (the first seconds of a track, while it loads) |
+| `sampleRate` | string | in kHz as the app reports it, e.g. `"44.1"`; `""` while `format` is `unknown` |
+| `bitDepth` | string | e.g. `"24"` for hi-res; often `""` for 16-bit and 48 kHz lossless; `""` while `format` is `unknown` |
 | `positionMs`, `durationMs` | integer | position and duration in milliseconds. The engine updates the position about once a second |
 | `queueItemId` | string | the item's ID in the engine's queue (`PlayQueueItemID`, decimal), `""` if it has none. It changes when the same song is queued again |
 
@@ -240,9 +259,12 @@ Search API returns for the same ID. Artwork is not in the status (the app has on
 `lookup?id=<songId>`.
 
 **`quality` vs `format`.** `quality` is what you asked for; `format` is what the engine is
-playing. A track always starts on its AAC variant and switches within seconds, so a lossless
-setting shows `format: "other"` and `sampleRate: "0"` for the first 1-4 s, then `lossless`. A
-track that is not available in the requested quality stays on a lower format.
+playing. For the first seconds of a track (1-4 s seen) the app reports a sample rate of 0; the
+status then shows `format: "unknown"` with `sampleRate` and `bitDepth` `""` instead of the
+`other` (AAC) the app reports meanwhile. Only the first 3 s of a track are `unknown`: an AAC track
+that replaces a playing one (the same stream is reused) can go without a rate for good, and then
+reads `other` with `sampleRate` `""` after 3 s. A track that is not available in the requested quality
+stays on a lower format.
 
 **Agent watchdog.** AMP.Services arms a 5 s timer around every call to the agent. If it fires,
 `agentHung` becomes true and `agentPhase` names the call; when the call returns, `agentHung`
@@ -260,7 +282,7 @@ If the agent dies, the service exits (code 4) and a UI that started it should st
 - Sound starts shortly after the response. Poll `/status` until `nowPlaying.songId` is the song
   you asked for and `playing` is true; until then the status may still show the previous track
   or `null`.
-- `format` reads `other` for the first seconds of every track (see above).
+- `format` reads `unknown` for the first seconds of every track (see above).
 - Polling `/status` every 250-500 ms is fine; the status path does not leak (3000 requests in
   a row, the queue included: no growth of the service's memory) and answers in a few
   milliseconds.
@@ -268,8 +290,13 @@ If the agent dies, the service exits (code 4) and a UI that started it should st
   about 0.5 s after Play Next). The worst case is about 20 s (up to 10 s for the page, up to
   5 s for the context menu, up to 5 s for the item to reach the queue); a song that is not on
   the page answers 404 after about 11-13 s. Like every request it holds up the others, except `/status`
-  and `/quit`, which are answered meanwhile; allow more than 20 s for the `/enqueue` itself. Send it well before the current track ends
-  (20-30 s ahead). `at=end` takes as long (0.9-1.6 s, eight calls).
+  and `/quit`, which are answered meanwhile, and `/pause`, `/resume` and `/volume`, which are answered
+  meanwhile when no other POST waits ahead of them ("Concurrency"); allow more than 20 s for the
+  `/enqueue` itself. Send it well before the current track ends
+  (20-30 s ahead). `at=end` takes as long (0.9-1.6 s, eight calls); its Play Next fallback
+  (no Add to Queue in the menu) adds the move, up to 2 s.
+- `/play` and `/enqueue` look the song up in the queue from the current item on: the play history,
+  which grows with every track, is not walked (nor by `/status`).
 - A UI that advances its own queue with one `/play` per item has a gap of the deep-link load
   time between tracks. With `/enqueue` the engine continues by itself (next section).
 
@@ -306,13 +333,24 @@ current one plays and then follows `nowPlaying` instead of sending `/play`.
 ## Concurrency
 
 The engine may only be called from its UI thread. Connections are accepted concurrently (one
-short-lived thread each, at most 16 at once, more wait in the listen backlog; a request head that does
-not arrive within 5 s is dropped), but the requests are handed to the main thread, which runs them
-**one at a time, in arrival order**. While a `/play` or any other request runs, a `/status` from
-another client waits until it is done. The exception is **`/enqueue`**: while one runs, queued
-`GET /status` and `POST /quit` requests are answered (one at a time, from the enqueue's own message
-pump) and everything else keeps its place until the `/enqueue` ends. `/status` is deliberately not answered
-during `/play`: it must not show the previous track while a play changes it. A request that waits
+short-lived thread each, at most 16 at once, more wait in the listen backlog; a request head that is
+not complete within 5 s gets a 400, see "Transport"), but the requests are handed to the main thread,
+which runs them **one at a time, in arrival order**. While a `/play` or any other request runs, a
+`/status` from another client waits until it is done. The exception is **`/enqueue`**: while one
+runs, its own message pump answers queued requests, one at a time and never from inside another of
+them:
+
+- `GET /status` and `POST /quit`, from anywhere in the queue;
+- `POST /pause`, `/resume` and `/volume`, but only when no other POST is queued ahead of them: a
+  `/play` (or `/stop`, `/seek`, a second `/enqueue`, ...) sent before a `/pause` runs first, after
+  the `/enqueue`, and the `/pause` after it, so commands keep their order.
+
+Everything else keeps its place until the `/enqueue` ends. A status sent while one of these nested
+commands runs waits for it (up to 0.5 s, as the command waits for the app). Statuses answered during
+an `/enqueue` have `"duringEnqueue":true`. `/seek` is not among them, as a seek can change the
+current item the `/enqueue` is adding behind. Nothing is answered during `/play`, `/next` (also with
+`next=`) and the rest: `/status` must not show the previous track while a play changes it, and
+their own pause and play must not meet a client's. A request that waits
 more than 60 s gets a 503 (it no longer runs if it had not started); one whose client has gone away still runs. Once a
 `/quit` has been handled, other POSTs get a 503. Keep requests short and
 do not poll from several timers in one client.
@@ -333,7 +371,10 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
 - The token is always **`mocktoken`**.
 - Like the service it handles **one request at a time**: a `/status` sent while a `/play` runs
   waits for it, but one sent while an `/enqueue` runs is answered at once, and so is a `/quit`
-  (the `/enqueue` then answers 503).
+  (the `/enqueue` then answers 503). `/pause`, `/resume` and `/volume` are answered during an
+  `/enqueue` too when no other POST is queued ahead of them, and the status has
+  `"duringEnqueue":true` meanwhile (as the service; unlike it, the mock does not wait for one
+  nested request before it starts the next).
 - `/play` waits 0.9 s, looks the song up in the public iTunes Search API (network access
   needed; `storefront` default `AM_STOREFRONT`, else `us`) and starts it 0.4 s later. A song the
   lookup does not know gives the 404 of the real service (at once, not after about 10 s).
@@ -342,7 +383,10 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
 - `/enqueue` checks its parameters like the service (400, 409 `nothing playing`), then takes
   about 0.75 s plus the lookup (0.4 s for the page, 0.35 s until the item is in the queue) and
   answers with a numeric `queueItemId`. The new item goes first in `upNext` (`next-added`),
-  before earlier ones. With `at=end` it goes last.
+  before earlier ones. With `at=end` it goes last. `MOCK_ENQUEUE_NO_ID=1` makes it answer
+  `queueItemId` `""` (as the service does when the item did not show up in time) while it still
+  queues the item. `POST /mock/enqueue-delay?ms=<n>` makes every `/enqueue` take `n` ms longer
+  (`loadMs` too), for testing what a client does during a slow one.
 - `/dequeue`, `/crossfade` and `/autoplay` take and check the parameters of the service and
   answer with the same fields and errors (`removed` counts the items asked for). The crossfade
   setting is kept and reported but, as with lossless on the engine, has **no effect**: the next
@@ -351,7 +395,18 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   engine's does, and stops at `durationMs`. At the end the next queued item starts at once
   (playing throughout, as the engine's status shows a gapless transition), else the autoplay
   item, else playback stops (`nowPlaying` null).
-- `format` is always `lossless`, 44.1 kHz / 16 bit.
+- `format` is `unknown` (`sampleRate` and `bitDepth` `""`) for the first 2 s of a track (mock
+  clock, so `MOCK_SPEED` shortens it), then `lossless`, 44.1 kHz / 16 bit.
+- `volume` starts at `MOCK_VOLUME` (default 0.05) and, like the service's saved volume, is kept
+  across `/quit` and `/mock/restart`.
+- `MOCK_READY_AFTER_MS=<n>`: for `n` ms after the start the status has `"ready":false` and every
+  POST except `/quit` and `/mock/*` answers `503 {"error":"player not ready"}`, as a service that
+  is still starting.
+- `POST /mock/restart?ms=<n>` acts as a service restart: the queue and the current item are gone (a
+  `/play` still starting is dropped), the agent-hang state is cleared, and the mock is not ready for
+  `n` ms (default `MOCK_READY_AFTER_MS`, else 5000). Settings (quality, crossfade, autoplay) and the
+  volume are kept. Queue item IDs go on counting from where they were, so the mock never hands out
+  an ID the old process used (a restarted service may).
 - `POST /mock/hang?call=<phase>` makes `/status` report `agentHung: true` with that
   `agentPhase`; `POST /mock/hang` without `call` recovers.
 - `MOCK_SPEED=<factor>` makes the clock run faster (for end-of-track tests).

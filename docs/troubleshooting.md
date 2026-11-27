@@ -22,11 +22,21 @@ otherwise.
 
 | Log | Where | What |
 |---|---|---|
-| service | `$AM_LOG_DIR/amd.log` (previous run: `amd.prev.log`) | everything `bin/amd` runs: `wrapper:` lines from `amd.exe`, `oslog[n]:` and `asl[n]:` lines from the app, `applog[n]:` lines from the agent (optional), Wine's own `err:`/`fixme:` lines |
+| service | `$AM_LOG_DIR/amd.log`; the four runs before it in `amd.1.log` (the last) to `amd.4.log` | everything `bin/amd` runs: `wrapper:` lines from `amd.exe`, `oslog[n]:` and `asl[n]:` lines from the app, `applog[n]:` lines from the agent (optional), `ampulse:` lines from the audio stream, Wine's own `err:`/`fixme:` lines |
 | sign-in | `$AM_LOG_DIR/signin.log` | the same for `bin/amd-signin` |
 | AuthKit | `$PROFILE/AppData/Local/Packages/AppleInc.AppleMusicWin_nzyj5cx40ttqa/LocalCache/Local/Logs/AuthKitWin.<date>_<time>.log` | AuthKit's own log; created only when something is logged |
 | app's system log | `$PROFILE/AppData/Roaming/Apple Computer/Logs/asl.*.log` | ASL messages of the agent (e.g. the push service) |
 | experiments | `$AM_LOG_DIR/lab.log`, `$AM_LOG_DIR/<name>.log` | `dev/lab.sh`, `dev/run-agent.sh` ([development.md](development.md)) |
+
+`bin/amd` rotates the logs after it has taken the prefix's lock (below), so a second start never
+moves the log of a service that still runs. An `amd.prev.log` from an older version joins the
+rotation (as the run before `amd.1.log`).
+
+Lines from `amd.exe` (`wrapper:`, `oslog[n]:`, `asl[n]:`), from the agent (`applog[n]:`) and from
+`libampulse.so` (`ampulse:`) start with the local time, `HH:MM:SS.mmm`. Wine's own `err:`/`fixme:`
+lines are not stamped. The UI's log helps with the same incident: the Sidra fork's `main.log`
+(`[agent]` lines) has each engine command with its HTTP status and time, the engine's state changes,
+and the system's suspend and resume with the last engine state before them.
 
 **Privacy.** Read this before you share a log.
 
@@ -46,7 +56,7 @@ otherwise.
 `bin/amd` runs in the foreground; the API is ready when `amd.log` shows
 
 ```
-wrapper: SERVE ready on http://127.0.0.1:7654 (token in C:\users\…\AppleMusicWrapper\token)
+12:00:01.234 wrapper: SERVE ready on http://127.0.0.1:7654 (token in C:\users\…\AppleMusicWrapper\token)
 ```
 
 Cold start takes a few seconds plus Wine's own start. If that line does not come:
@@ -69,8 +79,19 @@ Cold start takes a few seconds plus Wine's own start. If that line does not come
 - **`Failed to find library for <class>`** or crashes right after `AMP.Services` loads: the
   shims are missing or stale. Stop the service and run `shim/install.sh` (it refuses while the
   service or the agent runs).
-- **`the service is running; stop it first`** from `bin/amd-signin` or `dev/lab.sh`: only one
-  program may drive the engine; `bin/amctl quit` first.
+- **`the service, the agent or another script is running in <prefix>; stop it first`** from
+  `bin/amd-signin`, `dev/*.sh`, `shim/install.sh` or `setup-prefix.sh`: only one program may drive
+  the engine, and these refuse at once while `amd.exe`, `lab.exe` or `AMPLibraryAgent.exe` of this
+  prefix runs, or while another of these scripts or `bin/amd` holds the prefix's lock
+  (`$AM_PREFIX/amd.lock`); `bin/amctl quit` first. The checks see only this prefix's processes.
+- **`waiting for another script in <prefix> (up to 30 s)`** from `bin/amd`: one `bin/amd` per
+  prefix. A second one (for example started by a UI right after a `/quit`) waits for the first to
+  finish its shutdown, then starts. If after 30 s the lock is still held by an `amd.exe` of this
+  prefix that accepts connections but answers no `/status` within 15 s (a stuck shutdown), it ends
+  the prefix's Wine session (`does not answer: ending the Wine session`) and waits up to 15 s more.
+  Otherwise, or with `AM_KEEP_WINESERVER` set, it exits 1 with `another bin/amd or script is running
+  in <prefix>`; if that hangs, end the session yourself:
+  `WINEPREFIX="$AM_PREFIX" wineserver -k`.
 - **401 from every request**: your client holds the token of an earlier start. Re-read the token
   file ([api.md](api.md)).
 - **Exit code 4 later on** (`SERVE the agent is gone`): the agent died. Start the service again;
@@ -128,7 +149,8 @@ account without the prompt (development only; `bin/amd-signin` removes them, so 
 Check `bin/amctl status` first:
 
 - `"signedIn": false`: sign in (`bin/amd-signin`, with the service stopped).
-- `"ready": false` or 503 `player not ready`: the engine is still starting; wait a few seconds.
+- `"ready": false` or 503 `player not ready`: the engine is still starting; wait a few seconds
+  (`AM_WAIT=60 bin/amctl status` retries for up to 60 s).
 - `"agentHung": true`: an agent call has not returned within 5 s; `agentPhase` names it. The log
   has `oslog[3]: **ERROR**: Agent reported as hung (<call>)`, and
   `Agent resumed after being reported as hung` when it comes back. If it does not recover,
@@ -172,10 +194,34 @@ Two causes have been found; check both.
    clicks remain under heavy load, try a larger one. Background:
    [architecture.md](architecture.md), "Design notes".
 
+`amd.log` already has the stream's side of a click, without attaching anything (see "Audio stream
+lines" below): look for `underflow`, `write gap` and `no writes` lines at the time you heard it, and
+at the `underflows` and `write gaps` counts of the 10-minute summaries in long sessions.
+
 To measure instead of listening, `dev/gapmon.py` follows the engine's stream and the default
 sink's monitor and logs silent gaps inside music with the track position
 ([development.md](development.md)). Attaching any monitor to the stream causes one click itself
 (the graph changes).
+
+### Audio stream lines
+
+`libampulse.so` (preloaded by `bin/amd`, so not with `AM_AUDIO_TRACK_NAME=0`) logs what each of the
+agent's audio streams does, as `HH:MM:SS.mmm ampulse: stream <n> ...` lines in `amd.log` (the
+10-minute summary has no stream number). They are written on events only, outside the audio path. `AM_AUDIO_DIAG` sets the level
+([configuration.md](configuration.md)):
+
+| Line | Meaning |
+|---|---|
+| `connected: <format> <rate> Hz <n> ch` | a new stream (one per track whose format differs) |
+| `corked`, `uncorked` | paused / playing, with the wall time of the change. `corked (silent for the last N s)` when it was silent before |
+| `underflow #k (N s after uncork)` | the server ran out of audio for this stream (winepulse's own handling goes on) |
+| `write gap N ms`, `N write gaps, longest N ms` | two writes of a playing stream further apart than `AM_AUDIO_DIAG_GAP_MS` (default 60; winepulse writes about every 10 ms), at most one line a second |
+| `no writes for 2 s while uncorked` | the stream plays but gets no audio at all |
+| `silent for 2 s while uncorked`, `audio again after N s of silence` | everything written was below -80 dBFS: the agent writes zeros, so the silence comes from the agent, not from PipeWire |
+| `moved to <sink>`, `sink suspended`, `sink resumed` | the server moved the stream, or suspended its sink |
+| `peak <v>` | `AM_AUDIO_DIAG=2` only: the stream's peak level once a second |
+| `ended: ...` | the stream's totals when it closes |
+| `last N min, N streams (N new): ...` | every 10 minutes (while a stream exists): writes, seconds uncorked, underflows, write gaps and the longest, seconds of silence, peak |
 
 ## The mixer shows the wrong name
 
@@ -213,15 +259,21 @@ keep-alives.
 
 ## Agent log
 
-The agent's own log (cloud library, database, playback) goes into `amd.log` as `applog[n]:`
-lines with
+The agent's own log (cloud library, database, playback) goes into `amd.log` as
+`HH:MM:SS.mmm applog[n]:` lines (so a grep for `^applog` no longer matches) with
 
 ```sh
-AM_AGENT_OSLOG=1 bin/amd
+AM_AGENT_OSLOG=1 bin/amd      # every message
+AM_AGENT_OSLOG=play bin/amd   # only the playback ("play>") lines, light enough for long sessions
 ```
 
-These are format strings only: `bin/amd` removes `AM_OSLOG_ARGS`, so no values are expanded.
-With values (`AM_OSLOG_ARGS=1`, which means running `amd.exe serve` from `$APPDIR` yourself
+Each message is one line (line breaks in it become spaces), written whole up to about 3 KB; long
+messages no longer end the agent's logging. Most lines are format strings only: `bin/amd` removes
+`AM_OSLOG_ARGS`, so no values are expanded. The exception are the playback lines about leases,
+keys and stopping (`play> lease>`, `play> avcff>`, `play> cm>`, `play> stop>`, `play> license>`):
+their values are shown, with anything that looks like an e-mail address and every number of 9 or
+more digits replaced by `#`. Formats that mention a password, or take an object (`%@`), are never
+expanded. With all values (`AM_OSLOG_ARGS=1`, which means running `amd.exe serve` from `$APPDIR` yourself
 with `WINEPREFIX="$AM_PREFIX"`), the log holds account identifiers; mask them before sharing.
 
 Useful lines: `db> Loaded: tracks = …` and `--- TrackData Totals ---` (library database),
@@ -232,7 +284,19 @@ The wrapper's own diagnostics are always on: `wrapper/src/cxxdbg.c` prints every
 the app throws (type, HRESULT or `what()`, a module+offset backtrace) and a backtrace for
 crashes and breakpoints (`FATAL exception …`), and `oslog.c` shows the service's app log, with
 the expression of failed assertions (`Assertion failure: (<expr>)`). For timing questions,
-`AM_TS=1 bin/amd` appends `@<n>ms` (milliseconds since the first line) to every `wrapper:` line.
+`AM_TS=1 bin/amd` appends `@<n>ms` (milliseconds since the first line) to every line from
+`amd.exe`, after the local time every line starts with.
+
+The service also logs, as `wrapper:` lines:
+
+| Line | When |
+|---|---|
+| `API <command>[ <value>] -> <hresult> (<n> ms[, still running \| , async <status> <error>])[ during an enqueue]` | each `/pause`, `/resume`, `/stop`, `/previous`, `/next`, `/seek` (with `<ms> ms`) and `/volume` (with the value), once the app has run it. Quick `/volume` commands (a slider drag) are logged together, about 1 s after the last one, as `API volume <v> (the last of N quick ones)`; a failed or slow one, or one during an enqueue, gets its own line |
+| `state: playing\|paused\|stopped, item <queueItemId> (song <id>) at <ms> ms` | each change of the player state or the current item, checked once a second |
+| `heartbeat: tick <ms> ms, <state>, item <id> at <ms> ms, volume <v>` | at start, then every 10 minutes. The tick count (`GetTickCount64`, the clock Wine's `+timestamp` traces show) lets you match those traces to the wall time |
+| `clock: the wall clock moved N s more than the tick count (a host suspend?)`, `clock: the wall clock went back N s ...` | the wall clock and the tick count drifted apart by more than 10 s between two checks (250 ms apart) |
+| `SERVE volume <v> restored` | at start, the last `/volume` of an earlier run set again |
+| `volume <v> set again after playback started (it was <x>, try <n>)` | a playing item at another level than the saved volume (up to 3 tries per item) |
 
 ## Silent tests on the real engine
 

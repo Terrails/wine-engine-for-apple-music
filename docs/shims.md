@@ -82,8 +82,12 @@ hot-patches the implementations in kernelbase so direct callers see the same, an
      rejects it. ampkg trims `CertCreateCertificateContext`'s input to the DER length.
      **Upstream candidate** (crypt32 could store only the DER, as Windows tolerates the extra
      bytes).
-- **`applog.c`** (optional, `AM_AGENT_OSLOG=1`): the process's own os_log messages on the Wine
-  log as `applog[n]:` lines. **`handles.c`** (optional, `AM_HANDLE_DEBUG=1`): reports failing
+- **`applog.c`** (optional, `AM_AGENT_OSLOG=1`, or `=play` for the `play>` lines only): the
+  process's own os_log messages on the Wine log as `HH:MM:SS.mmm applog[n]:` lines, one line per
+  message. They are written with `__wine_dbg_write` directly: Wine's `MESSAGE()` goes through
+  ntdll's per-thread debug buffer of about 1 KB, and a longer line ("debug buffer overflow") ended
+  the agent's logging thread. Values are expanded only with `AM_OSLOG_ARGS`, except in the `play>`
+  lines about leases, keys and stopping, which show them masked. **`handles.c`** (optional, `AM_HANDLE_DEBUG=1`): reports failing
   `CloseHandle` calls. Diagnostics, see [troubleshooting.md](troubleshooting.md).
 
 ## amcertreq.dll

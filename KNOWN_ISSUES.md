@@ -31,15 +31,17 @@ either.
 and lyrics from another source, e.g. music.apple.com (the Sidra fork) or the public iTunes Search
 API.
 
-### `volume` in the status can be stale after a restart
+### `volume` in the status can be stale before the first `/volume` in a prefix
 
 The engine's own reading of the volume (`PlayerState.Volume`) can be stale while nothing plays (for
-example `1.0` after `/volume?v=0`, or `0` after a restart although `1` had been set). While nothing
-plays, the status therefore reports the last value `/volume` set; until the first `/volume` after a
-start it reports the engine's reading, which can be wrong. Setting the volume always works. UIs that
-adopt the service's volume at start-up can show the stale value.
+example `1.0` after `/volume?v=0`, or `0` after a restart although `1` had been set). The service
+therefore keeps the last value `/volume` set, across restarts (`LastVolume` in the prefix's
+registry): it sets it again at start and when a track plays at another level, and the status
+reports it while nothing plays. Only in a prefix where `/volume` was never sent does the status show
+the engine's reading, which can be wrong. Whether this removes every stale value after a restart
+has not been checked on the real engine yet.
 
-**Workaround:** set the volume once after the service starts, or read it while a track plays.
+**Workaround:** set the volume once, or read it while a track plays.
 
 ### Memory still grows a little with every album page (`/play`, `/enqueue`)
 
@@ -56,26 +58,34 @@ blocks that was full is reused only once all 31 are free.
 
 There is no direct call for queueing a catalogue song, so `/enqueue` opens the album page, builds
 the track's context menu the way the app's UI does and runs its "Play Next" item (`at=end`: its
-"Add to Queue" item). The menu items carry no IDs; the item is found by its title "Play Next", or, in
-another UI language, as the item after the one naming the track. `at=end` has no such fallback: it needs the English title, else 500
-`80004001`, because the item in its place would be Create Station. Building the menu needs a
+"Add to Queue" item). The menu items carry no IDs; the item is found by its title in the app's UI language (looked up
+with the app's own resource keys), else by its English title, and Play Next also as the item after
+the one naming the track. Without an Add to Queue item, `at=end` runs Play Next and moves the new
+item behind the last added song (if that move fails, the song is taken out again and the answer is
+a 500 with the move's HRESULT). The lookup in other UI languages has not been tried on the real
+engine yet. Building the menu needs a
 clipboard check that Wine cannot answer; the service redirects it (nothing is ever on the
 clipboard). A later app version may change the menu.
 
 **Workaround:** none needed with the supported version; a 500 with `hresult` `80004001` means
-the menu had no Play Next (or no Add to Queue).
+the menu had no Play Next (and, for `at=end`, no Add to Queue either).
 
-### `/enqueue` holds up the other requests (but not `/status` and `/quit`)
+### `/enqueue` holds up the other requests (but not `/status`, `/quit`, `/pause`, `/resume` and `/volume`)
 
 Requests are handled one at a time on the engine's thread, and `/enqueue` loads the album page
 like `/play` and then builds a context menu (typically 0.7-1.4 s, up to about 20 s; 404 after
 about 11-13 s for a song that is not on the page). `GET /status` is answered while it runs (from its
 message pump; 9 ms or less, measured during `/enqueue` calls of up to 11 s), and so is `/quit` (the
-`/enqueue` then stops waiting and answers 503); other requests, such as `/play`, `/pause` or a second
-`/enqueue`, wait for it.
+`/enqueue` then stops waiting and answers 503). `/pause`, `/resume` and `/volume` are answered
+meanwhile too, but only when no other POST is queued ahead of them, so the order of commands holds
+(the status has `duringEnqueue` on such a service). Other requests, such as `/play`, `/stop`,
+`/seek`, `/next` or a second `/enqueue`, wait for it. Answering the three commands during an
+`/enqueue` has not been checked on the real engine yet.
 
 **Workaround:** enqueue the next track 20-30 s before the current one ends, not at the last
-moment, and allow for a slow answer from anything but `/status` and `/quit` meanwhile.
+moment, and allow for a slow answer from the other requests meanwhile. The Sidra fork sends
+pause, resume and volume past its own command queue while only an `/enqueue` is in flight, when the
+status has `duringEnqueue`.
 
 ### Audio clicks in long sessions are not ruled out
 
@@ -83,15 +93,18 @@ Short dropouts (a click and a moment of silence) may still occur in long listeni
 has not been confirmed either way. The known causes are handled (the Bluetooth driver and the
 audio buffer size, see [docs/architecture.md](docs/architecture.md), "Design notes").
 
-**Workaround:** keep the default `PULSE_LATENCY_MSEC`. If you hear clicks, `dev/gapmon.py` logs
-dropouts with the track position ([docs/troubleshooting.md](docs/troubleshooting.md)); please
-report them.
+**Workaround:** keep the default `PULSE_LATENCY_MSEC`. If you hear clicks, look for `ampulse:`
+underflow and write-gap lines in `amd.log` around that time (logged by default, without attaching a
+monitor), or run `dev/gapmon.py`, which logs dropouts with the track position
+([docs/troubleshooting.md](docs/troubleshooting.md)); please report them.
 
 ### The status reports no format for the first seconds of a track
 
-During the first 1-4 s of every track the status reports `format` `other` and `sampleRate` `0`
-(the AAC variant), then the stream switches; `bitDepth` is often empty for 16-bit and 24/48
-lossless. Playback is not affected.
+During the first seconds of every track (1-4 s seen) the app reports a sample rate of 0. The status
+then shows `format` `unknown` with `sampleRate` and `bitDepth` `""` (before, it showed the `other`
+the app reports meanwhile, which looked like AAC). `bitDepth` is often empty for 16-bit and 24/48
+lossless. How long `unknown` lasts per format, and that AAC tracks report a sample rate at all, are
+not measured yet. Playback is not affected.
 
 **Workaround:** read the format a few seconds into the track.
 
@@ -196,38 +209,36 @@ Nothing has been seen to fail because of it.
 
 ## Scripts
 
-### The "is it running" checks see every prefix
+### A process whose memory map cannot be read counts as running
 
-`setup-prefix.sh`, `shim/install.sh`, `bin/amd-signin` and `dev/*.sh` refuse to start while
-`amd.exe` or `AMPLibraryAgent.exe` runs, and after `/quit` `bin/amd` waits for the agent to exit
-before it ends the Wine session. The check (`pgrep -f`) matches any process whose command line
-contains those names: a service or agent in another Wine prefix, `winedbg` started by
-`dev/dbg-agent.sh`, or an editor or `grep` with that name on its command line.
+The "is it running" checks of the scripts count only this prefix's `amd.exe`, `lab.exe` and
+`AMPLibraryAgent.exe` (the program must be mapped from this prefix's app folder). Where
+`/proc/<pid>/maps` of a matching process cannot be read (for example with `hidepid`), a process of
+yours with that name on its command line still counts, as before.
 
 **Workaround:** if a script refuses although nothing of this project runs, look at
-`pgrep -af 'AMPLibraryAgent|amd\.exe'` and end or wait for what it lists.
-
-### A quick restart right after `/quit` can be ended by the old instance
-
-After `/quit`, `bin/amd` waits up to 20 s for the agent to exit and then ends the prefix's Wine
-session. If a new `bin/amd` (for example started by a UI that found the port closed) starts in
-that window, the old one sees the new agent, keeps waiting, and its final `wineserver -k` ends
-the new session. Two `bin/amd` started at the same time can likewise end each other's session.
-
-**Workaround:** wait until the previous `bin/amd` has exited before starting the service again;
-if the new one was ended, start it once more.
+`pgrep -af 'AMPLibraryAgen[t]|amd\.ex[e]|lab\.ex[e]'` and end or wait for what it lists.
 
 ## For UI authors
 
 ### Keep the clicked track and retry after a restart
 
 A UI should keep showing the track the listener picked until `/status` reports it (loading takes
-1-3 s), and if the service was restarted in between (connection refused, new token), send the
-`/play` again once it is ready. This is recommended behaviour; it is not implemented in every
-client yet (`bin/amctl` does neither).
+1-3 s), and if the service was restarted in between (connection refused, new token, 503
+`player not ready`), send the `/play` again once it is ready. The Sidra fork does this (once, up to
+90 s after the click). `bin/amctl` shows no track, but with `AM_WAIT=<seconds>` it retries its
+command while the service is (re)starting.
 
 ### One player at a time
 
 The service has one engine and no notion of clients. Any UI or `bin/amctl` that sends a command
 controls the same playback; UIs that assume they own playback (the Sidra fork does) will stop or
 pause what another client started.
+
+## Menu labels are always English
+
+The shim's resource lookup (`shim/ov_resources.c`, `mrt_lookup()`) asks the app's MRT Core for the
+main resource map with its default context, which resolves to English whatever `LANG`/`LC_ALL` say
+(Wine takes the locale: `Setting AppleLocale: de_DE`; `resources.pri` has DE-DE). The Play Next and
+Add to Queue labels are therefore matched in English only; a localised test of `/enqueue` is not
+meaningful until the lookup honours the language. Not fixed (needs a running engine to test).

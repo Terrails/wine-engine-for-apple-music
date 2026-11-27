@@ -57,9 +57,11 @@ Installing is covered in [install.md](install.md), settings and environment vari
   MRT Core).
 - **`libampulse.so`** is a Linux library (`wrapper/pulse/ampulse.c`), not a Windows DLL.
   `bin/amd` preloads it into the Wine session to give the agent's audio stream the name of the
-  track and keep its mute across tracks (see "Audio").
+  track, keep its mute across tracks, and log stream diagnostics (cork, underflows, write gaps,
+  silence; see "Audio").
 
-The service is single-instance per prefix and is meant to be the only player: several UIs may
+The service is single-instance per prefix (`bin/amd` holds `$AM_PREFIX/amd.lock` while it runs)
+and is meant to be the only player: several UIs may
 read its status, but one UI controls playback at a time (see "Design notes").
 
 ## Start-up order
@@ -187,9 +189,12 @@ panel is open. `queue_open()` (`wrapper/src/queue.c`) does what opening the pane
 process. Sections (`IPlayQueueSection.SectionKind`, slot 6): 1 history, 2 now playing, 3 "Playing
 Next" (Play Next and Add to Queue items), 4 the rest of the album, 5 autoplay; their items answer
 `IPlayQueueItem` (6 `PlayQueueItemID`). `IPlayQueue`: 8 `AutoPlayActive` (7 `AutoPlayEnabled`
-stays true), 12 `SetAutoPlayEnabledAsync`, 13 `PlayPlayQueueItemAsync`, 15
+stays true), 12 `SetAutoPlayEnabledAsync`, 13 `PlayPlayQueueItemAsync`, 14
+`MovePlayQueueItemsAsync(IVector<UINT64>, before)` (inserts the items before the given item; the `at=end` fallback below), 15
 `DeletePlayQueueItemsAsync(IVector<UINT64>)` (`/dequeue`). The status lists the items of
-sections 3-5 (`queue_upcoming()`); with the walk the status still answers in 1-2 ms. Methods
+sections 3-5 (`queue_upcoming()`); with the walk the status still answers in 1-2 ms. The look-ups
+of `/play` and `/enqueue` (`queue_find()`, `queue_max_id()`) also start at section 2, so the history,
+which grows with every track, is never walked. Methods
 that take a collection get `vec.c`'s small `IVector<T>` (with `IVectorView`, `IIterable` and
 `IIterator`; the pinterface IIDs for UINT64 and objects are in the file).
 
@@ -210,9 +215,18 @@ the track's context menu, as the UI builds it (`wrapper/src/play.c`):
    section 3 about 0.5 s later, before earlier Play Next items. `at=end` runs the Add to Queue
    item's Segue instead; the song lands at the end of section 3 (measured after `queue=single`).
 
-   The item is picked by its exact English title. Play Next has a fallback for other UI languages
-   (the item after the one naming the track); Add to Queue has none, because the item in its place
-   would be Create Station, which may replace playback (not tried). By the code of `AMP.Services.dll`
+   The item is picked by its title, in this order: the title in the app's UI language, the English
+   title, and for Play Next only the item after the one naming the track. The localised titles come
+   from the app's own resources, as its menu builder gets them:
+   `ResourceLoader.GetForViewIndependentUse("AMP.Services/Resources").GetString(key)` with the keys
+   `ObjectMenu_PlayNext/Title` and `ObjectMenu_AddToQueue/Title` (through amshim and MRT Core, in
+   Wine's locale), looked up once per process. Add to Queue has no positional fallback, because the
+   item in its place would be Create Station, which may replace playback (not tried). Without an
+   Add to Queue item, `at=end` runs Play Next and then moves the new item behind the last other
+   item of section 3 (`IPlayQueue` slot 14, waited for up to 2 s); if the move fails, the item is
+   deleted again and the move's HRESULT returned. `amd.log` shows `enqueue: menu titles from the
+   app's resources: ...` (once), `enqueue: <command> matched by resource|English title|position` and
+   `enqueue: moved queue item X after Y`. By the code of `AMP.Services.dll`
    the menu builder adds Play, Shuffle, Play Next, Add to Queue and Create Station in that order, each
    under its own condition.
 
@@ -278,6 +292,11 @@ server; nothing in this project touches the decoded audio.
   restore) skipped the mute it keeps for "Apple Music": a stream muted in a mixer or a taskbar
   was unmuted on the next track. `libampulse.so` drops that flag in `pa_stream_connect_playback`.
   It is part of the same preload, so `AM_AUDIO_TRACK_NAME=0` turns it off too.
+- **Diagnostics.** `libampulse.so` also chains winepulse's stream callbacks and counts in
+  `pa_stream_write` (one pass over the buffer for its peak, no allocation or I/O), and logs from the
+  mainloop's poll function: connect, cork and uncork, underflows, write gaps, silence or no writes
+  while uncorked, sink moves and suspends, per-stream totals and a summary every 10 minutes
+  (`AM_AUDIO_DIAG`, [troubleshooting.md](troubleshooting.md), "Audio stream lines").
 - **Taskbar.** Sidra starts `bin/amd` with `PULSE_PROP_OVERRIDE_application.process.id` set to
   its own PID, so taskbars that match streams to windows by PID (Plasma) put the mute and volume
   controls on Sidra's entry.
@@ -298,6 +317,8 @@ location); logs go to `$AM_LOG_DIR`.
 | App settings (`ApplicationData` Local/Roaming and child containers) | `HKCU\Software\AppleMusicWrapper\Settings\{Local,Roaming}` | amshim, for every process of the prefix |
 | Agent and app preferences (e.g. the streaming quality, `preferredStreamPlaybackAudioQuality`) | CFPreferences, one file per executable name: `%APPDATA%\Apple Computer\Preferences\<exe>.plist` (`AMPLibraryAgent.exe`, `amd.exe`, `lab.exe`) | the app's CoreFoundation |
 | AuthKit log level | `HKCU\Software\Apple Inc.\Internet Services\Logging` | `amd.exe` sets `amd=error` if unset |
+| The last `/volume` (REG_SZ `LastVolume`, e.g. `0.500`) | `HKCU\Software\AppleMusicWrapper` | `amd.exe`; read at start, set again before the server starts |
+| One service per prefix (a `flock` lock file, Linux side) | `$AM_PREFIX/amd.lock` | `bin/amd` and the scripts that change the prefix |
 | Library | `Music\Apple Music` in the prefix's user profile (see "The prefix is sandboxed") | the agent |
 | Caches and logs of the app's components (e.g. AuthKit) | `%LOCALAPPDATA%\Packages\AppleInc.AppleMusicWin_nzyj5cx40ttqa\LocalCache` | the app |
 | Sign-in session | the app's own storage in the prefix | the app |
@@ -317,7 +338,7 @@ separate app preferences, while the ApplicationData settings (registry) are shar
 | `page.c` | page model: deep links, walking a page's or container's items, `dispatch_action()` |
 | `queue.c` | the play queue: open it, find, list and remove items, jump to one, autoplay |
 | `vec.c` | a small `IVector<T>` for arguments the app wants as a collection |
-| `player.c` | `IPlayer`, playback settings (quality, crossfade), status snapshot |
+| `player.c` | `IPlayer`, playback settings (quality, crossfade), the saved volume (`LastVolume`), status snapshot |
 | `api.c` / `server.c` | API endpoints / HTTP server, token, JSON helpers |
 | `dialogs.c` | the `IDialogServiceImpl`, the first-run notice, NotificationCenter subscription |
 | `signin.c`, `akui.c`, `prompt.c` | sign-in flow, AuthKit UI provider (2FA, alerts), native prompt window |
@@ -325,7 +346,7 @@ separate app preferences, while the ApplicationData settings (registry) are shar
 | `medianame.c` | now-playing name for the mixer |
 | `async.c`, `winrt.c`, `iat.c`, `log.c` | async objects, WinRT helpers, import patching, logging |
 | `common.h` | `VT`/`CALL0`/`CALL1` vtable calls, shared declarations |
-| `../pulse/ampulse.c` | `libampulse.so` (Linux, LD_PRELOAD): stream name from the media-name file, keeps a stream's saved mute |
+| `../pulse/ampulse.c` | `libampulse.so` (Linux, LD_PRELOAD): stream name from the media-name file, keeps a stream's saved mute, logs stream diagnostics (cork, underflows, write gaps, silence) |
 
 `dev/lab/lab.c` builds `lab.exe` from the same sources minus `main.c`, for experiments
 ([development.md](development.md)). Wrapper log lines start with `wrapper: `.
@@ -443,7 +464,10 @@ If the agent was killed or crashed, Wine's rpcss keeps its stale COM class regis
 next start gets a dead object (creating `IAMPLibrary` fails with `0x800706ba`, nothing plays).
 So `bin/amd`, `bin/amd-signin` and `dev/lab.sh` end everything running in the prefix first,
 which is why the prefix is dedicated to this app. `AM_KEEP_WINESERVER` (set to any value) skips
-that at the start, and in `bin/amd` also after `/quit`.
+that at the start, and in `bin/amd` also after `/quit`. The prefix's lock (`$AM_PREFIX/amd.lock`)
+keeps a new `bin/amd` from ending the session of one that is still shutting down: it waits for the
+lock first (up to 30 s), and ends the old session only when the old `amd.exe` holds it and
+answers no `/status`.
 
 ### The prefix is sandboxed
 

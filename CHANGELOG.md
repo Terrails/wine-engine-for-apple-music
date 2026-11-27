@@ -33,11 +33,21 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - `POST /crossfade` and `crossfade` in the status: the app's crossfade setting (seconds). The
   engine acts on it only with AAC and a next item queued early (docs/api.md).
 - `/enqueue` with `at=end`: Add to Queue instead of Play Next (behind the songs already queued).
+- `/enqueue` finds the menu items by their titles in the app's UI language (the app's own resource
+  keys), then by the English ones.
+- `/enqueue` with `at=end` works without an Add to Queue item in the menu: Play Next, then the item
+  is moved behind the other added songs (`MovePlayQueueItemsAsync`).
+- The queue look-ups of `/play` and `/enqueue` leave the play history out.
 - `bin/amctl enqueue`, `dequeue`, `crossfade`, `autoplay`.
-- `GET /status` and `POST /quit` are answered while an `/enqueue` runs (which then stops waiting); connections are accepted concurrently (at
+- `GET /status` and `POST /quit` are answered while an `/enqueue` runs (which then stops waiting), and
+  so are `/pause`, `/resume` and `/volume` when no other POST is queued ahead of them; connections are accepted concurrently (at
   most 16 at once, slow or silent clients time out) and requests still run one at a time on the engine's
   thread. A request that timed out no longer leaks, and requests queued
   behind a `/quit` no longer run.
+- `duringEnqueue` in the status: true while an `/enqueue` runs.
+- A request head that is not complete within 5 s, or longer than 4 KB, is answered 400 and not run.
+- Status lines carry the standard reason phrases (`202 Accepted`, `400 Bad Request`,
+  `500 Internal Server Error`) instead of `Error`.
 - Player commands (`/pause`, `/seek`, `/volume`, ...) answer once the app has run them, so that commands
   sent close together keep their order.
 - `/next` waits until the next item plays, and pauses and plays it when the agent leaves it at 0 ms.
@@ -48,11 +58,30 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - `/dequeue` checks the current item again right before deleting.
 - While nothing plays, `volume` in the status is the last value `/volume` set (the engine's own reading
   can be stale then).
+- The last `/volume` is kept across restarts (`LastVolume` in the prefix), set again at start and
+  when a track plays at another level, and reported from the first status on.
+- `format` is `unknown` (`sampleRate` and `bitDepth` `""`) while the app reports no sample rate yet,
+  instead of `other`.
+- `amd.log` lines start with the local time (`AM_TS=1` still adds the milliseconds since start).
+- `amd.log` has a line per player command with its result and time, a line per player state or item
+  change, a heartbeat every 10 minutes, and a line when the wall clock jumps against the tick count
+  (a host suspend).
 - The mock service has the new endpoints and status fields, handles one request at a time like
-  the service (`/status` and `/quit` are answered during `/enqueue`), and can act as an older service (`MOCK_NO_SEAMLESS=1`, `POST /mock/seamless`).
+  the service (`/status` and `/quit` are answered during `/enqueue`, and `/pause`, `/resume` and
+  `/volume` when no other POST waits ahead), and can act as an older service (`MOCK_NO_SEAMLESS=1`, `POST /mock/seamless`).
+- Mock: `duringEnqueue`, `format` `unknown` for the first 2 s of a track, `MOCK_VOLUME` (kept across
+  `/quit`), `MOCK_READY_AFTER_MS`, `MOCK_ENQUEUE_NO_ID=1`, `POST /mock/enqueue-delay` and
+  `POST /mock/restart`.
+- `bin/amctl` retries while the service is (re)starting with `AM_WAIT=<seconds>`.
 - The audio stream is named "Apple Music" with `<artist> - <title>` as its stream name in
   PulseAudio/PipeWire mixers (`libampulse.so`); a stream muted in a mixer stays muted on the next track.
 - `PULSE_LATENCY_MSEC=100` by default against clicks under CPU load.
+- `libampulse.so` logs stream diagnostics in `amd.log`: cork/uncork, underflows, write gaps, silence
+  while playing, sink changes and 10-minute summaries (`AM_AUDIO_DIAG`).
+- One `bin/amd` per prefix (`$AM_PREFIX/amd.lock`, needs `flock`): a quick restart after `/quit`
+  waits for the old instance instead of having its session ended by it.
+- The scripts' "is it running" checks count only this prefix's processes (`lab.exe` included).
+- `bin/amd` keeps the logs of the last 5 runs (`amd.log`, `amd.1.log` ... `amd.4.log`).
 - The service ends the process directly on quit, avoiding a crash in the app's static
   destructors under Wine, and ends the prefix's Wine session after `/quit`.
 
@@ -65,6 +94,8 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - `ampkg.dll`: package identity for the unpackaged app, audio client fixes (no leaked streams,
   no signalled-after-close event handles, no permanent idle stream), the TLS client certificate
   fixes the push service needs, optional agent log.
+- The agent log (`AM_AGENT_OSLOG`) no longer ends the agent's logging on long messages; new
+  `AM_AGENT_OSLOG=play` mode, wall-time stamps, and masked values in the lease/key `play>` lines.
 - `amps.dll`: `IInspectable`/`IAsyncInfo` and `IAsyncOperation<HSTRING>` proxy/stubs.
 - `amcertreq.dll`: the `X509_CERT_REQUEST_TO_BE_SIGNED` encoder missing from Wine's crypt32
   (push certificate provisioning).
