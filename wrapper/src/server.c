@@ -66,8 +66,10 @@ void json_str(struct json *j, const char *s)
 static void srv_send(SOCKET s, int status, const char *body)
 {
     char hdr[256];
-    const char *text = status == 200 ? "OK" : status == 401 ? "Unauthorized" : status == 404 ? "Not Found" :
-                       status == 405 ? "Method Not Allowed" : status == 409 ? "Conflict" : status == 503 ? "Service Unavailable" : "Error";
+    const char *text = status == 200 ? "OK" : status == 202 ? "Accepted" : status == 400 ? "Bad Request" :
+                       status == 401 ? "Unauthorized" : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" :
+                       status == 409 ? "Conflict" : status == 500 ? "Internal Server Error" :
+                       status == 503 ? "Service Unavailable" : "Error";
     int n = snprintf(hdr, sizeof(hdr), "HTTP/1.1 %d %s\r\nContent-Type: application/json; charset=utf-8\r\n"
                      "Content-Length: %u\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n", status, text, (unsigned)strlen(body));
     send(s, hdr, n, 0);
@@ -83,13 +85,30 @@ static volatile LONG srv_conns;
 static struct srv_conn { SOCKET s; DWORD seq; int used, reading; } srv_slots[SRV_MAX_CONN];   /* under srv_cs */
 static int srv_status_ok, srv_nested;   /* main thread only: see server_process() */
 
-/* take the first queued request off the list (nested: the first GET /status or POST /quit); call with srv_cs held */
+/* may r run inside a /enqueue? 2: always (GET /status, POST /quit); 1: player commands that do not
+ * change the current item or load a page, only in their turn among the POSTs; 0: no */
+static int srv_nested_ok(const struct sreq *r)
+{
+    if (!strcmp(r->method, "GET")) return !strcmp(r->path, "/status") ? 2 : 0;
+    if (strcmp(r->method, "POST")) return 0;
+    if (!strcmp(r->path, "/quit")) return 2;
+    return !strcmp(r->path, "/pause") || !strcmp(r->path, "/resume") || !strcmp(r->path, "/volume");
+}
+
+/* take the first queued request off the list; call with srv_cs held. Nested: the first GET /status or
+ * POST /quit, or the first /pause, /resume or /volume that no other POST is queued ahead of (a /play
+ * queued before a /pause runs first, and the pause after it) */
 static struct sreq *srv_take_locked(int nested)
 {
     struct sreq *r, *prev = NULL;
+    int blocked = 0;
     for (r = srv_head; r; prev = r, r = r->next)
-        if (!nested || (!strcmp(r->method, "GET") && !strcmp(r->path, "/status"))
-            || (!strcmp(r->method, "POST") && !strcmp(r->path, "/quit"))) break;
+    {
+        int ok;
+        if (!nested) break;
+        if ((ok = srv_nested_ok(r)) == 2 || (ok && !blocked)) break;
+        if (!ok && !strcmp(r->method, "POST")) blocked = 1;
+    }
     if (!r) return NULL;
     if (prev) prev->next = r->next; else srv_head = r->next;
     if (srv_tail == r) srv_tail = prev;
@@ -187,6 +206,13 @@ static void srv_connection(struct srv_conn *c)
         if (strstr(buf, "\r\n\r\n")) break;
     }
     buf[len] = 0;
+    /* a head cut off by the deadline, the client or the buffer is refused, not run as far as it got */
+    if (!strstr(buf, "\r\n\r\n"))
+    {
+        srv_send(s, 400, len >= (int)sizeof(buf) - 1 ? "{\"error\":\"request head too large\"}"
+                                                     : "{\"error\":\"incomplete request head\"}");
+        return;
+    }
     if (!(line_end = strstr(buf, "\r\n")) || !(sp1 = strchr(buf, ' ')) || !(sp2 = strchr(sp1 + 1, ' ')) || sp2 > line_end)
     { srv_send(s, 400, "{\"error\":\"bad request\"}"); return; }
 
@@ -258,11 +284,13 @@ static DWORD WINAPI srv_thread(void *arg)
 }
 
 /* The main thread runs the handler of one request at a time. While a /enqueue handler runs (and
- * pumps, which calls this again) queued GET /status and POST /quit requests are answered too, one
- * at a time and never from within another of them; every other request keeps its place in the queue
- * until the handler ends. A /quit only sets api_quit_requested: the /enqueue then stops waiting, and
- * the main loop stops playback once it has returned. During /play and the rest nothing is taken:
- * /status must not show the previous track while a /play is changing it. */
+ * pumps, which calls this again) queued GET /status and POST /quit requests are answered too, and
+ * POST /pause, /resume and /volume when no other POST is queued ahead of them (srv_take_locked());
+ * one at a time and never from within another of them. Every other request keeps its place in the
+ * queue until the handler ends. A /quit only sets api_quit_requested: the /enqueue then stops
+ * waiting, and the main loop stops playback once it has returned. During /play, /next and the rest
+ * nothing is taken: /status must not show the previous track while a /play is changing it, and
+ * their own pause and play (wait_started()) must not meet a client's. */
 void server_process(void)
 {
     for (;;)
@@ -285,6 +313,8 @@ void server_process(void)
         LeaveCriticalSection(&srv_cs);
     }
 }
+
+int server_enqueue_running(void) { return srv_busy && srv_status_ok; }
 
 int server_start(int port, server_handler handler, WCHAR *token_path, size_t token_path_len)
 {

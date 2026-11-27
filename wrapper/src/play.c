@@ -157,19 +157,60 @@ void play_catalog(const struct play_request *req, struct play_result *res)
  * InsertItemsIntoPlayQueue only moves queue items). What the UI does is the track's context menu:
  * MenuPresenter.GetObjectMenuItemsAsync(sender, [row]) builds it (Play "<title>", Play Next,
  * Add to Queue, Create Station, ...) and the chosen item's Segue is an action run like a play
- * action. The items have no IDs, only localised titles. The app's menu builder adds Play, Shuffle,
- * Play Next, Add to Queue and Create Station in that order (Shuffle: from the binary only). */
+ * action. The items have no IDs, only localised titles; the engine looks those up with the
+ * app's own resource keys, so it finds them in any UI language. The app's menu builder adds
+ * Play, Shuffle, Play Next, Add to Queue and Create Station in that order (Shuffle: from the
+ * binary only). */
 static const GUID IID_IMenuItem = {0xbc1ce5b9,0x11c2,0x5748,{0x9e,0x5e,0xa7,0xfb,0x27,0x48,0x01,0x01}};
 static const GUID IID_IVector_IInspectable = {0xb32bdca4,0x5e52,0x5b27,{0xbc,0x5d,0xd6,0x6a,0x1a,0x26,0x8c,0x2a}};
+static const GUID IID_IResourceLoaderStatics2 = {0x0cc04141,0x6466,0x4989,{0x94,0x94,0x0b,0x82,0xdf,0xc5,0x3f,0x1f}};
+static const GUID IID_IResourceLoader = {0x08524908,0x16ef,0x45ad,{0xa6,0x02,0x29,0x36,0x37,0xd7,0xe6,0x1a}};
 
 #define ENQUEUE_WAIT_MS 5000   /* how long the song may take to appear in the queue */
 
-/* the two menu commands. Titles are the English ones. Only Play Next has a positional fallback: where
- * Add to Queue is missing, the item in its place is Create Station, which must not be run by mistake */
-static const struct queue_cmd { const char *name; const WCHAR *title; int after_play; } queue_cmds[2] = {
-    { "Play Next",    L"Play Next",    1 },
-    { "Add to Queue", L"Add to Queue", 0 },
+/* the two menu commands: the app's resource key of the title (in AMP.Services/Resources) and the
+ * English title. Only Play Next has a positional fallback: where Add to Queue is missing, the item
+ * in its place is Create Station, which must not be run by mistake */
+static const struct queue_cmd { const char *name; const WCHAR *key, *title; int after_play; } queue_cmds[2] = {
+    { "Play Next",    L"ObjectMenu_PlayNext/Title",    L"Play Next",    1 },
+    { "Add to Queue", L"ObjectMenu_AddToQueue/Title",  L"Add to Queue", 0 },
 };
+
+/* the command's title in the app's UI language, as the app's menu builder gets it
+ * (ResourceLoader.GetForViewIndependentUse("AMP.Services/Resources").GetString(key)); "" if
+ * the lookup fails. Looked up once: the language does not change while the service runs. */
+static const WCHAR *menu_title(const struct queue_cmd *cmd)
+{
+    static HSTRING titles[ARRAY_SIZE(queue_cmds)];
+    static int done;
+    if (!done)
+    {
+        IActivationFactory *f = NULL; void *st = NULL, *loader = NULL, *rl = NULL; HRESULT hr;
+        HSTRING cls = hs(L"Windows.ApplicationModel.Resources.ResourceLoader"), map = hs(L"AMP.Services/Resources");
+        done = 1;
+        hr = RoGetActivationFactory(cls, &IID_IActivationFactory_, (void **)&f);
+        if (SUCCEEDED(hr)) hr = IActivationFactory_QueryInterface(f, &IID_IResourceLoaderStatics2, &st);
+        if (SUCCEEDED(hr))   /* GetForViewIndependentUse(name) */
+            hr = ((HRESULT (WINAPI *)(void *, HSTRING, void **))VT(st)[9])(st, map, &loader);
+        if (SUCCEEDED(hr) && loader) hr = IUnknown_QueryInterface((IUnknown *)loader, &IID_IResourceLoader, &rl);
+        HRESULT got[ARRAY_SIZE(queue_cmds)] = {0};
+        for (int i = 0; SUCCEEDED(hr) && rl && i < (int)ARRAY_SIZE(queue_cmds); i++)
+        {
+            HSTRING key = hs(queue_cmds[i].key);
+            got[i] = ((HRESULT (WINAPI *)(void *, HSTRING, HSTRING *))VT(rl)[6])(rl, key, &titles[i]);   /* GetString */
+            WindowsDeleteString(key);
+        }
+        LOG("enqueue: menu titles from the app's resources: \"%s\" (%08lx), \"%s\" (%08lx); loader %08lx",
+            ws(titles[0]), got[0], ws(titles[1]), got[1], hr);
+        if (rl) IUnknown_Release((IUnknown *)rl);
+        if (loader) IUnknown_Release((IUnknown *)loader);
+        if (st) IUnknown_Release((IUnknown *)st);
+        if (f) IActivationFactory_Release(f);
+        WindowsDeleteString(map);
+        WindowsDeleteString(cls);
+    }
+    return wz(titles[cmd - queue_cmds]);
+}
 
 struct row_ctx { const WCHAR *song; IInspectable *item; HSTRING title; };
 
@@ -190,14 +231,17 @@ static int row_ready(void *cpage, void *page, int loading, void *ctx)
     return r->item != NULL;
 }
 
-/* the Segue of the menu item titled cmd->title; for Play Next only, else (another UI language) the
- * item right after the one naming the track (Play "<title>") */
-static IInspectable *menu_segue(IInspectable *menu, const WCHAR *title, const struct queue_cmd *cmd)
+/* the Segue of the command's menu item, matched by (in this order) its localised title, its English
+ * title, or for Play Next only the item right after the one naming the track (Play "<title>").
+ * *rule says which matched. */
+static IInspectable *menu_segue(IInspectable *menu, const WCHAR *title, const struct queue_cmd *cmd, const char **rule)
 {
-    void *v = NULL; UINT32 n = 0; IInspectable *found = NULL, *after_play = NULL; int prev_names_track = 0;
+    static const char *const rules[3] = { "resource", "English title", "position" };
+    const WCHAR *local = menu_title(cmd);
+    void *v = NULL; UINT32 n = 0; IInspectable *by[3] = { NULL, NULL, NULL }, *found = NULL; int prev_names_track = 0;
     if (FAILED(IInspectable_QueryInterface(menu, &IID_IVector_IInspectable, &v))) return NULL;
     CALL1(v, 7, &n);
-    for (UINT32 i = 0; i < n && !found; i++)
+    for (UINT32 i = 0; i < n && !by[0]; i++)
     {
         IInspectable *mi = NULL, *segue = NULL; void *m = NULL; HSTRING t = NULL; int names_track = 0;
         ((HRESULT (WINAPI *)(void *, UINT32, void **))VT(v)[6])(v, i, (void **)&mi);
@@ -206,8 +250,9 @@ static IInspectable *menu_segue(IInspectable *menu, const WCHAR *title, const st
             CALL1(m, 9, &t); CALL1(m, 11, &segue);                    /* Title, Segue */
             IUnknown_Release((IUnknown *)m);
             names_track = title[0] && wcsstr(wz(t), title);
-            if (segue && !wcscmp(wz(t), cmd->title)) { found = segue; segue = NULL; }
-            else if (cmd->after_play && segue && prev_names_track && !after_play) { after_play = segue; segue = NULL; }
+            if (segue && local[0] && !wcscmp(wz(t), local)) { by[0] = segue; segue = NULL; }
+            else if (segue && !by[1] && !wcscmp(wz(t), cmd->title)) { by[1] = segue; segue = NULL; }
+            else if (cmd->after_play && segue && prev_names_track && !by[2]) { by[2] = segue; segue = NULL; }
             if (segue) IInspectable_Release(segue);
             WindowsDeleteString(t);
         }
@@ -215,15 +260,22 @@ static IInspectable *menu_segue(IInspectable *menu, const WCHAR *title, const st
         if (mi) IInspectable_Release(mi);
     }
     IUnknown_Release((IUnknown *)v);
-    if (found) { if (after_play) IInspectable_Release(after_play); return found; }
-    if (after_play) LOG("enqueue: no item titled \"%s\" in the menu, using the one after the item naming the track", cmd->name);
-    return after_play;
+    for (int i = 0; i < 3; i++)
+    {
+        if (by[i] && !found) { found = by[i]; *rule = rules[i]; }
+        else if (by[i]) IInspectable_Release(by[i]);
+    }
+    return found;
 }
 
-/* build the row's context menu and run the command's item */
-static HRESULT run_queue_cmd(IInspectable *row, const WCHAR *title, const struct queue_cmd *cmd)
+/* build the row's context menu and run the command's item; where the menu has none and `alt` is
+ * given, run alt's item instead. *used is the command that ran. */
+static HRESULT run_queue_cmd(IInspectable *row, const WCHAR *title, const struct queue_cmd *cmd,
+                             const struct queue_cmd *alt, const struct queue_cmd **used)
 {
     void *mp = NULL, *vec, *op = NULL; IInspectable *menu = NULL, *segue; HRESULT hr, err = S_OK; INT32 st;
+    const char *rule = NULL;
+    *used = cmd;
     CALL1(g_sp, 30, &mp);                            /* ServiceProvider.MenuPresenter */
     if (!mp) return E_FAIL;
     if (!(vec = vec_new(VEC_INSPECTABLE, &row, 1))) { IUnknown_Release((IUnknown *)mp); return E_OUTOFMEMORY; }
@@ -235,17 +287,45 @@ static HRESULT run_queue_cmd(IInspectable *row, const WCHAR *title, const struct
     if (st == 1) ((HRESULT (WINAPI *)(void *, void **))VT(op)[8])(op, (void **)&menu);   /* GetResults */
     IUnknown_Release((IUnknown *)op);
     if (!menu) { LOG("enqueue: no context menu (status %d, %08lx)", st, err); return FAILED(err) ? err : E_FAIL; }
-    segue = menu_segue(menu, title, cmd);
+    segue = menu_segue(menu, title, cmd, &rule);
+    if (!segue && alt)
+    {
+        LOG("enqueue: the context menu has no %s, trying %s", cmd->name, alt->name);
+        segue = menu_segue(menu, title, *used = alt, &rule);
+    }
     IInspectable_Release(menu);
-    if (!segue) { LOG("enqueue: the context menu has no %s", cmd->name); return E_NOTIMPL; }
+    if (!segue) { LOG("enqueue: the context menu has no %s", (*used)->name); return E_NOTIMPL; }
+    LOG("enqueue: %s matched by %s", (*used)->name, rule);
     hr = dispatch_action(segue);
     IInspectable_Release(segue);
     return hr;
 }
 
+/* Add to Queue done with Play Next (the menu has no Add to Queue): the song is first among the
+ * added songs. The move inserts BEFORE the given item, so the earlier added songs are moved before this
+ * one, which leaves it last. If the move fails, take the song out again
+ * rather than leave it in the wrong place. */
+static void move_to_end(struct play_result *res)
+{
+    UINT64 id = res->queue_item_id, others[32]; UINT32 n;
+    HRESULT hr;
+    res->how = "Play Next, not moved";
+    if (!id) { LOG("enqueue: the song did not show up, not moved to the end"); return; }
+    if (res->kind != QUEUE_NEXT_ADDED) { LOG("enqueue: the song is in section kind %d, not moved", res->kind); return; }
+    if (!(n = queue_added_ids(id, others, ARRAY_SIZE(others)))) { res->how = "Play Next (no other added song)"; return; }
+    hr = queue_move_before(others, n, id);
+    LOG("enqueue: moved %u queue items before %I64u -> %08lx", (unsigned)n, id, hr);
+    if (SUCCEEDED(hr)) { res->how = "Play Next, moved to the end"; return; }
+    queue_delete(&id, 1);
+    res->hr = hr;
+    res->queue_item_id = 0;
+    res->kind = 0;
+    res->how = "Play Next, move failed (removed)";
+}
+
 void play_enqueue(const struct play_request *req, struct play_result *res, int at_end)
 {
-    const struct queue_cmd *cmd = &queue_cmds[!!at_end];
+    const struct queue_cmd *cmd = &queue_cmds[!!at_end], *used = cmd;
     WCHAR song[32];
     struct row_ctx r = { song, NULL, NULL };
     DWORD t0 = GetTickCount(), t1; UINT64 before; INT32 kind = 0;
@@ -263,7 +343,8 @@ void play_enqueue(const struct play_request *req, struct play_result *res, int a
         return;
     }
     before = queue_max_id();
-    res->hr = run_queue_cmd(r.item, wz(r.title), cmd);
+    /* Add to Queue falls back to Play Next and a move */
+    res->hr = run_queue_cmd(r.item, wz(r.title), cmd, at_end ? &queue_cmds[0] : NULL, &used);
     t1 = GetTickCount();
     while (SUCCEEDED(res->hr) && !res->queue_item_id && GetTickCount() - t1 < ENQUEUE_WAIT_MS && !oslog_agent_lost
            && !api_quit_requested)
@@ -275,9 +356,10 @@ void play_enqueue(const struct play_request *req, struct play_result *res, int a
         if (kind == QUEUE_AUTOPLAY) res->queue_item_id = 0;
     }
     res->kind = res->queue_item_id ? kind : 0;
+    if (used != cmd && SUCCEEDED(res->hr) && !api_quit_requested) move_to_end(res);
     res->ms = GetTickCount() - t0;
-    LOG("enqueue song=%s -> %08lx, queue item %I64u (section kind %d) after %lu ms (%lu ms after %s)", req->song,
-        res->hr, res->queue_item_id, res->kind, res->ms, GetTickCount() - t1, cmd->name);
+    LOG("enqueue song=%s -> %08lx, queue item %I64u (section kind %d) after %lu ms (%lu ms after %s; %s)", req->song,
+        res->hr, res->queue_item_id, res->kind, res->ms, GetTickCount() - t1, used->name, res->how);
     IInspectable_Release(r.item);
     WindowsDeleteString(r.title);
 }

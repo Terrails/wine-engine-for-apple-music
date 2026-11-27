@@ -87,6 +87,24 @@ HRESULT queue_delete(const UINT64 *ids, UINT32 n)
     return queue_done(hr, act);
 }
 
+HRESULT queue_move_before(const UINT64 *ids, UINT32 n, UINT64 before)
+{
+    void *q, *vec, *act = NULL; HRESULT hr, err = S_OK; INT32 st = 1;
+    if (!(q = play_queue())) return E_FAIL;
+    if (!(vec = vec_new(VEC_U64, ids, n))) { IUnknown_Release((IUnknown *)q); return E_OUTOFMEMORY; }
+    /* MovePlayQueueItemsAsync: the items land right BEFORE the given item (measured; not after it) */
+    hr = ((HRESULT (WINAPI *)(void *, void *, UINT64, void **))VT(q)[14])(q, vec, before, &act);
+    IUnknown_Release((IUnknown *)vec);
+    IUnknown_Release((IUnknown *)q);
+    if (SUCCEEDED(hr) && act) st = await_async(act, 20, 100, &err);
+    if (act) IUnknown_Release((IUnknown *)act);
+    if (FAILED(hr)) return hr;
+    if (st == 3) return FAILED(err) ? err : E_FAIL;
+    if (st == 2) return E_ABORT;
+    if (st == 0) LOG("queue: moving %u items still running after 2 s", (unsigned)n);
+    return S_OK;
+}
+
 int queue_autoplay(void)
 {
     void *q = play_queue(); boolean on = 0;
@@ -152,16 +170,36 @@ static int qfind_cb(const struct page_item *it, void *ctx)
 UINT64 queue_max_id(void)
 {
     struct qfind f = { NULL, 0, 0, 0, 0 };
-    queue_walk(qfind_cb, &f, 0);
+    /* history left out (it can be long); queue_find() leaves it out too, so an ID it finds above
+     * this one is still a new item */
+    queue_walk_from(qfind_cb, &f, 0, QUEUE_CURRENT);
     return f.max;
 }
 
 UINT64 queue_find(const WCHAR *adam_id, UINT64 after, INT32 *kind)
 {
     struct qfind f = { adam_id, after, 0, 0, 0 };
-    queue_walk(qfind_cb, &f, 0);
+    queue_walk_from(qfind_cb, &f, 0, QUEUE_CURRENT);
     *kind = f.kind;
     return f.id;
+}
+
+struct qadded { UINT64 except, *out; UINT32 max, n; };
+
+static int qadded_cb(const struct page_item *it, void *ctx)
+{
+    struct qadded *l = ctx;
+    UINT64 id;
+    if (section_kind(it->container) != QUEUE_NEXT_ADDED) return 1;   /* past the added songs */
+    if ((id = queue_item_id(it->item)) && id != l->except) l->out[l->n++] = id;
+    return l->n >= l->max;
+}
+
+UINT32 queue_added_ids(UINT64 except, UINT64 *out, UINT32 max)
+{
+    struct qadded l = { except, out, max, 0 };
+    if (max) queue_walk_from(qadded_cb, &l, 0, QUEUE_NEXT_ADDED);
+    return l.n;
 }
 
 struct qnext { struct queue_entry *out; int max, n, all; };

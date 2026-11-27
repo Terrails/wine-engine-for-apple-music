@@ -71,6 +71,44 @@ HRESULT crossfade_set(int on, int seconds)
     return hr;
 }
 
+static double saved_volume = -2;   /* -2: not read yet */
+
+double volume_saved(void)
+{
+    WCHAR buf[32]; DWORD size = sizeof(buf); double v;
+    if (saved_volume > -2) return saved_volume;
+    saved_volume = -1;
+    if (!RegGetValueW(HKEY_CURRENT_USER, L"Software\\AppleMusicWrapper", L"LastVolume", RRF_RT_REG_SZ, NULL, buf, &size))
+    {
+        WCHAR *end; v = wcstod(buf, &end);
+        if (end != buf && !*end && v >= 0 && v <= 1) saved_volume = v;
+    }
+    return saved_volume;
+}
+
+void volume_save(double v)
+{
+    WCHAR buf[16]; LSTATUS err;
+    saved_volume = v;
+    swprintf(buf, ARRAY_SIZE(buf), L"%.3f", v);
+    if ((err = RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\AppleMusicWrapper", L"LastVolume", REG_SZ,
+                               buf, (lstrlenW(buf) + 1) * sizeof(WCHAR))))
+        LOG("volume: cannot save LastVolume (error %ld)", err);
+}
+
+static HRESULT volume_call(double v, int wait)
+{
+    void *player = get_player(), *act = NULL; HRESULT hr, err;
+    if (!player) return E_UNEXPECTED;
+    hr = ((HRESULT (WINAPI *)(void *, double, void **))VT(player)[27])(player, v, &act);   /* SetVolumeAsync */
+    if (SUCCEEDED(hr) && act && wait) await_async(act, 5, 100, &err);
+    if (act) IUnknown_Release((IUnknown *)act);
+    return hr;
+}
+
+HRESULT volume_set(double v) { return volume_call(v, 1); }
+HRESULT volume_start(double v) { return volume_call(v, 0); }
+
 /* Artist and Album of a catalogue item are empty; its Subtitle is "<artist> — <album>" */
 static void split_subtitle(void *ini, struct player_status *st)
 {
@@ -122,6 +160,13 @@ void player_status(struct player_status *st)
         CALL1(ini, 38, &format); CALL1(ini, 39, &st->sample_rate); CALL1(ini, 40, &st->bit_depth);
         st->has_item = !placeholder && WindowsGetStringLen(st->title);
         if (format >= 0 && format < (INT32)ARRAY_SIZE(format_names)) st->format = format_names[format];
+        if (!(wcstod(wz(st->sample_rate), NULL) > 0))
+        {   /* the app has not reported the format yet: unknown for the first seconds only; an AAC track that
+             * replaces a playing one can go without a rate for good, and then keeps its format ("other") */
+            if (pos / 10000 < 3000) st->format = "unknown";
+            WindowsDeleteString(st->sample_rate); st->sample_rate = NULL;
+            WindowsDeleteString(st->bit_depth); st->bit_depth = NULL;
+        }
         st->position_ms = pos / 10000;              /* TimeSpan: 100 ns units */
         st->duration_ms = dur / 10000;
         IUnknown_Release((IUnknown *)ini);

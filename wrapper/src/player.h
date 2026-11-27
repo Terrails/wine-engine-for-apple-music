@@ -19,6 +19,16 @@ void crossfade_get(int *on, int *seconds);
 /* set it; seconds 0 keeps the length */
 HRESULT crossfade_set(int on, int seconds);
 
+/* The last volume /volume set, kept across restarts (REG_SZ LastVolume under
+ * HKCU\Software\AppleMusicWrapper): PlayerState's Volume is stale after a start until a track plays.
+ * volume_saved(): 0..1, or -1 when none was ever set (read from the registry once). */
+double volume_saved(void);
+void volume_save(double v);
+/* IPlayer.SetVolumeAsync(v), waited for (0.5 s at most; pumps, so queued requests can run in it) */
+HRESULT volume_set(double v);
+/* the same, not waited for (never pumps) */
+HRESULT volume_start(double v);
+
 /* PlayerState / NowPlayingItem, read in one go */
 struct player_status
 {
@@ -28,7 +38,8 @@ struct player_status
     HSTRING title, artist, album, sample_rate, bit_depth;
     HSTRING song_id;               /* catalogue ID (ContentDescriptor.AdamId), "" if none */
     HSTRING genre, release_date;   /* release date ISO 8601 */
-    const char *format;            /* what is decoded now: other (= AAC), lossless, hires, atmos, spatial, surround */
+    const char *format;            /* what is decoded now: other (= AAC), lossless, hires, atmos, spatial, surround;
+                                    * unknown (sample_rate "") while the app reports no sample rate yet */
     INT64 position_ms, duration_ms;
     UINT64 queue_item_id;          /* PlayQueueItemID of the item, 0 if none */
 };

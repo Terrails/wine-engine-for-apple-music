@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Endpoints of the local control API (see api.h, server.h). Runs on the main thread. */
+#include <math.h>
 #include "common.h"
 #include "api.h"
 #include "play.h"
@@ -9,8 +10,6 @@
 #include "signin.h"
 
 int api_quit_requested;
-/* the last volume /volume set (-1: none yet): PlayerState's Volume can be stale while nothing plays */
-static double api_volume = -1;
 
 static void reply(struct sreq *r, int status, const char *json)
 {
@@ -33,10 +32,11 @@ static void api_status(struct sreq *r)
 {
     struct player_status st; struct json j;
     player_status(&st);
-    if (!st.playing && api_volume >= 0) st.volume = api_volume;
+    /* PlayerState's Volume can be stale while nothing plays: report the last one /volume set */
+    if (!st.playing && volume_saved() >= 0) st.volume = volume_saved();
     json_init(&j, r->body, sizeof(r->body));
     json_raw(&j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"nowPlaying\":",
-             st.ready ? "true" : "false", account_signed_in() ? "true" : "false", st.playing ? "true" : "false",
+             st.ready && !api_quit_requested ? "true" : "false", account_signed_in() ? "true" : "false", st.playing ? "true" : "false",
              st.paused ? "true" : "false", st.volume, quality_get());
     if (st.has_item)
     {
@@ -80,7 +80,7 @@ static void api_status(struct sreq *r)
         if (phase) json_str(&j, ws(phase)); else json_raw(&j, "null");
         if (phase) WindowsDeleteString(phase);
     }
-    json_raw(&j, "}");
+    json_raw(&j, ",\"duringEnqueue\":%s}", server_enqueue_running() ? "true" : "false");
     player_status_free(&st);
     r->status = 200;
 }
@@ -326,19 +326,75 @@ static void api_autoplay(struct sreq *r)
              autoplay_wanted >= 0 ? ",\"pending\":true" : "");
 }
 
-/* Between requests: apply a pending /autoplay once something plays (at most every 2 s). */
+/* quick /volume commands not logged yet (api_command), the last value and how many */
+static struct { double v; int n; ULONGLONG tick; } volume_log;
+
+static const char *state_name(const struct player_status *st)
+{
+    return st->playing ? "playing" : st->paused ? "paused" : "stopped";
+}
+
+/* Between requests (main loop, every 250 ms): a line when the wall clock jumps against the tick count
+ * (a host suspend, if Wine's tick count stops in it), and once a second at most from one status read:
+ * a line per playing/paused/stopped or item change, a heartbeat every 10 minutes, a pending /autoplay
+ * once something plays (at most every 2 s), the saved volume set again on each new item that
+ * plays at another one (PlayerState can start a run at a stale value), and the last of a burst of
+ * quick /volume commands. Nothing here waits for an async call, so no request runs inside it. */
+#define HEARTBEAT_MS (10 * 60 * 1000)
 void api_idle(void)
 {
-    static DWORD last; struct player_status st; HRESULT hr;
-    if (autoplay_wanted < 0) return;
-    if (queue_autoplay() == autoplay_wanted) { autoplay_wanted = -1; return; }
-    if (GetTickCount() - last < 2000) return;
-    player_status(&st);
-    if (st.playing)
+    static ULONGLONG last_tick, last_status, last_beat, last_autoplay; static INT64 last_wall;
+    static UINT64 last_item, volume_item; static int volume_tries; static const char *last_state;
+    struct player_status st; HRESULT hr; FILETIME ft; ULONGLONG tick = GetTickCount64(); INT64 wall; UINT64 item;
+
+    GetSystemTimeAsFileTime(&ft);
+    wall = (INT64)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000);
+    if (last_tick)
     {
-        last = GetTickCount();
+        INT64 jump = (wall - last_wall) - (INT64)(tick - last_tick);
+        if (jump > 10000) LOG("clock: the wall clock moved %I64d s more than the tick count (a host suspend?)", jump / 1000);
+        else if (jump < -10000) LOG("clock: the wall clock went back %I64d s against the tick count", -jump / 1000);
+    }
+    last_tick = tick; last_wall = wall;
+    if (volume_log.n && tick - volume_log.tick >= 1000)
+    {
+        LOG("API volume %.3f (the last of %d quick ones)", volume_log.v, volume_log.n);
+        volume_log.n = 0;
+    }
+    if (last_status && tick - last_status < 1000) return;
+    last_status = tick;
+
+    player_status(&st);
+    item = st.has_item ? st.queue_item_id : 0;
+    if (state_name(&st) != last_state || item != last_item)
+    {
+        LOG("state: %s, item %I64u (song %s) at %I64d ms", state_name(&st), item, item ? ws(st.song_id) : "-", st.position_ms);
+        last_state = state_name(&st); last_item = item;
+    }
+    if (!last_beat || tick - last_beat >= HEARTBEAT_MS)
+    {
+        LOG("heartbeat: tick %I64u ms, %s, item %I64u at %I64d ms, volume %.3f", tick, state_name(&st), item, st.position_ms, st.volume);
+        last_beat = tick;
+    }
+    if (autoplay_wanted >= 0 && queue_autoplay() == autoplay_wanted) autoplay_wanted = -1;
+    if (autoplay_wanted >= 0 && st.playing && tick - last_autoplay >= 2000)
+    {
+        last_autoplay = tick;
         hr = queue_set_autoplay(autoplay_wanted);
         LOG("autoplay %d set again after playback started -> %08lx, now %d", autoplay_wanted, hr, queue_autoplay());
+    }
+    if (st.playing && item && volume_saved() >= 0)
+    {   /* not waited for, so nothing here pumps (and runs requests): the next pass (1 s on) looks
+         * again, up to 3 times per item, which also covers a /volume that overtook this one */
+        if (item != volume_item) { volume_item = item; volume_tries = 0; }
+        if (volume_tries < 3 && fabs(st.volume - volume_saved()) > 0.005)
+        {
+            volume_tries++;
+            hr = volume_start(volume_saved());
+            LOG("volume %.3f set again after playback started (it was %.3f, try %d) -> %08lx",
+                volume_saved(), st.volume, volume_tries, hr);
+        }
+        else volume_tries = 3;
     }
     player_status_free(&st);
 }
@@ -422,11 +478,25 @@ static const struct { const char *path; int slot; } simple_cmds[] = {
  * (of several /volume queued behind an /enqueue the last one did not always win). */
 static void api_command(struct sreq *r, HRESULT hr, void *act)
 {
-    HRESULT err;
+    HRESULT err = S_OK; INT32 as = 1; DWORD t0 = GetTickCount(); char arg[32] = "", v[32], how[32] = "";
     api_result(r, hr);
-    if (FAILED(hr) || !act) return;
-    await_async(act, 5, 100, &err);
-    IUnknown_Release((IUnknown *)act);
+    if (SUCCEEDED(hr) && act) { as = await_async(act, 5, 100, &err); IUnknown_Release((IUnknown *)act); }
+    /* one line per command, with the arguments as parsed (not the query as sent) */
+    if (!strcmp(r->path, "/seek")) snprintf(arg, sizeof(arg), " %I64d ms", _atoi64(srv_param(r, "ms", v, sizeof(v))));
+    else if (!strcmp(r->path, "/volume"))
+    {
+        double d = atof(srv_param(r, "v", v, sizeof(v)));
+        snprintf(arg, sizeof(arg), " %.3f", d < 0 ? 0 : d > 1 ? 1 : d);
+    }
+    if (as == 0) strcpy(how, ", still running");
+    else if (as != 1) snprintf(how, sizeof(how), ", async %d %08lx", as, err);
+    if (!strcmp(r->path, "/volume") && SUCCEEDED(hr) && as == 1 && GetTickCount() - t0 <= 100 && !server_enqueue_running())
+    {   /* a volume drag sends one per step: api_idle() logs the last of them once they stop */
+        volume_log.v = atof(arg); volume_log.n++; volume_log.tick = GetTickCount64();
+        return;
+    }
+    LOG("API %s%s -> %08lx (%lu ms%s)%s", r->path + 1, arg, hr, GetTickCount() - t0, how,
+        server_enqueue_running() ? " during an enqueue" : "");
 }
 
 void api_handle(struct sreq *r)
@@ -464,7 +534,7 @@ void api_handle(struct sreq *r)
         if (vol < 0) vol = 0;
         if (vol > 1) vol = 1;
         hr = ((HRESULT (WINAPI *)(void *, double, void **))VT(player)[27])(player, vol, &act);
-        if (SUCCEEDED(hr)) api_volume = vol;
+        if (SUCCEEDED(hr)) volume_save(vol);
         api_command(r, hr, act);
     }
     else reply(r, 404, "{\"error\":\"unknown endpoint\"}");

@@ -13,18 +13,23 @@ UINT64 queue_item_id(IInspectable *item);
 HRESULT queue_play_item(UINT64 id);
 /* PlayQueue.DeletePlayQueueItemsAsync: remove those items (started, not awaited) */
 HRESULT queue_delete(const UINT64 *ids, UINT32 n);
+/* PlayQueue.MovePlayQueueItemsAsync: move the items right BEFORE item `before` (the call inserts before
+ * the given item, not after it; waits up to 2 s) */
+HRESULT queue_move_before(const UINT64 *ids, UINT32 n, UINT64 before);
 /* PlayQueue.AutoPlayActive / SetAutoPlayEnabledAsync: the engine's autoplay after the queue */
 int queue_autoplay(void);
 HRESULT queue_set_autoplay(int on);
 /* make the queue's sections available (they stay empty until the app's queue panel is open) */
 void queue_open(void);
-/* the highest PlayQueueItemID in the queue now (new items get higher ones) */
+/* the highest PlayQueueItemID in the queue now, history left out (new items get higher ones) */
 UINT64 queue_max_id(void);
 /* PlayQueueSectionKind */
 enum { QUEUE_HISTORY = 1, QUEUE_CURRENT = 2, QUEUE_NEXT_ADDED = 3, QUEUE_NEXT = 4, QUEUE_AUTOPLAY = 5 };
 /* PlayQueueItemID of the first item for `adam_id` whose ID is above `after` (0 if none), and
- * the kind of section it is in */
+ * the kind of section it is in; history is left out (it can be long) */
 UINT64 queue_find(const WCHAR *adam_id, UINT64 after, INT32 *kind);
+/* PlayQueueItemIDs of the next-added section other than `except`, in order; returns how many (at most max) */
+UINT32 queue_added_ids(UINT64 except, UINT64 *out, UINT32 max);
 /* IPlayQueueSection.SectionKind of a queue section (0 if it is none) */
 INT32 section_kind(IUnknown *section);
 

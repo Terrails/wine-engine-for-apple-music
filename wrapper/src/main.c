@@ -6,7 +6,8 @@
  *
  * Exit codes: 0 normal, 1 start-up failed, 4 the agent is gone (the launcher restarts us).
  * Environment: AM_ACCEPT_WELCOME=1 accepts the first-run notice, AM_STOREFRONT is the default
- * country for album links, AM_TS=1 timestamps log lines. */
+ * country for album links, AM_TS=1 adds the milliseconds since start to log lines (they always
+ * start with the local time). */
 #include "common.h"
 #include "api.h"
 #include "app.h"
@@ -28,6 +29,11 @@ static int serve(int port)
     WCHAR token_path[MAX_PATH] = L""; void *stop = NULL;
     if (!app_wait_playback(30000)) exit_agent_lost("no working agent");
     queue_open();         /* the play queue is read when a song is played in its album */
+    {   /* the last /volume of an earlier run, so that the first status reports it (api_idle sets it
+         * again once a track plays, should PlayerState not follow) */
+        double v = volume_saved();
+        if (v >= 0) LOG("SERVE volume %.3f restored -> %08lx", v, volume_set(v));
+    }
     if (!server_start(port, api_handle, token_path, ARRAY_SIZE(token_path)))
     {
         LOG("SERVE cannot start the server on port %d", port);

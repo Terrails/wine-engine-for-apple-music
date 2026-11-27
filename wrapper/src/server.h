@@ -4,7 +4,8 @@
  * A socket thread accepts connections (one short-lived thread each, at most 16) and queues
  * their requests for the main (UI) thread, which is the only thread allowed to talk to
  * AMP.Services; server_process() runs there, from the message loop, one request at a time in
- * order. The one exception: GET /status and POST /quit are answered while a /enqueue runs (server.c).
+ * order. The one exception: while a /enqueue runs, GET /status and POST /quit are answered, and so are
+ * POST /pause, /resume and /volume when no other POST is queued ahead of them (server.c).
  * Every request must carry "Authorization: Bearer <token>"; the token is random per start and written to %LOCALAPPDATA%\AppleMusicWrapper\token (so only local programs
  * that can read the user's files get in, and web pages cannot drive it cross-site: there are
  * no CORS headers and the custom header forces a preflight that is refused).
@@ -43,6 +44,8 @@ typedef void (*server_handler)(struct sreq *r);
 int server_start(int port, server_handler handler, WCHAR *token_path, size_t token_path_len);
 /* run queued requests; called from the message loop on the main thread */
 void server_process(void);
+/* 1 while a POST /enqueue handler runs (main thread; also true in the requests answered inside it) */
+int server_enqueue_running(void);
 /* value of a query parameter ("a=1&b=2"), or "" */
 const char *srv_param(const struct sreq *r, const char *name, char *buf, size_t size);
 

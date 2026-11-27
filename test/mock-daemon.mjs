@@ -5,28 +5,40 @@
 //              MOCK_SPEED (clock multiplier), MOCK_AUTOPLAY=1 (the engine's autoplay on at start:
 //              an unrelated track follows the end of the queue), MOCK_NO_SEAMLESS=1 (an older
 //              service: no /crossfade, /enqueue, /dequeue, /autoplay and none of their status fields;
-//              POST /mock/seamless?on=0|1 switches at run time).
-// Like the service it handles one request at a time (a /play holds up /status), except that a
-// /status or a /quit is answered while an /enqueue runs; it reports positionMs in steps of about a
-// second, and ignores crossfade: the setting is kept, but the next item starts at the end of the
+//              POST /mock/seamless?on=0|1 switches at run time), MOCK_VOLUME (start volume, default
+//              0.05; kept across /quit and /mock/restart, as the service keeps the last /volume),
+//              MOCK_READY_AFTER_MS (status ready:false and POSTs 503 "player not ready" for that long
+//              after the start), MOCK_ENQUEUE_NO_ID=1 (/enqueue answers queueItemId "" but queues the item).
+// Test controls: POST /mock/hang?call=<phase>, /mock/seamless?on=0|1, /mock/enqueue-delay?ms=<n>
+// (every /enqueue takes n ms longer), /mock/restart?ms=<n> (a service restart: the queue and the
+// current item are gone, not ready for n ms, default MOCK_READY_AFTER_MS or 5000; settings are kept).
+// Like the service it handles one request at a time (a /play holds up /status), except that while an
+// /enqueue runs it answers a GET /status or POST /quit at once, and a POST /pause, /resume or /volume
+// when no other POST is waiting ahead of it (status duringEnqueue: true meanwhile). It reports
+// positionMs in steps of about a second, format "unknown" (sampleRate "") for the first 2 s of a
+// track, and ignores crossfade: the setting is kept, but the next item starts at the end of the
 // current one, as with lossless on the engine (which crossfades only AAC items queued in time, docs/api.md).
 import http from 'http';
 const PORT = +process.argv[2] || 7699;
 const SPEED = +process.env.MOCK_SPEED || 1;
 const STOREFRONT = process.env.AM_STOREFRONT || 'us';
 let hung = null;   // POST /mock/hang?call=<phase> (empty: recovered): the agent watchdog's state
-let quality = 'lossless', vol = 0.05, cur = null, playing = false, paused = false, pos = 0, at = 0;
+let quality = 'lossless', vol = process.env.MOCK_VOLUME ? Math.min(1, Math.max(0, +process.env.MOCK_VOLUME || 0)) : 0.05, cur = null, playing = false, paused = false, pos = 0, at = 0;
 let seamless = !process.env.MOCK_NO_SEAMLESS;
 let autoplay = !!process.env.MOCK_AUTOPLAY, crossfade = { on: false, seconds: 6 };
 let upNext = [], auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
 const now = () => Date.now();
+let epoch = 0;   // bumped by /quit and /mock/restart: a /play's start still pending then is dropped
+let readyAt = now() + (+process.env.MOCK_READY_AFTER_MS || 0), enqueueDelay = 0, startedAt = 0;
+const NO_ID = !!process.env.MOCK_ENQUEUE_NO_ID;
+const FORMAT_UNKNOWN_MS = 2000;   // the app reports no format for the first seconds of a track
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const elapsed = () => (now() - at) * SPEED;
 const position = () => (cur && playing ? Math.min(cur.dur, pos + elapsed()) : pos);
 // what /status shows: the engine updates the position about once a second after a play, seek or resume
 const shown = () => (cur && playing ? Math.min(cur.dur, pos + Math.floor(elapsed() / 1000) * 1000) : pos);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
-const start = (t) => { played = true; if (autoplayWanted !== null) { autoplay = autoplayWanted; autoplayWanted = null; } cur = t; pos = 0; at = now(); playing = true; paused = false; auto = null; };
+const start = (t) => { played = true; if (autoplayWanted !== null) { autoplay = autoplayWanted; autoplayWanted = null; } cur = t; pos = 0; at = startedAt = now(); playing = true; paused = false; auto = null; };
 const autoItem = () => (auto ??= { title: 'Unrelated Autoplay Track', dur: 180000, id: '1', artist: 'Someone', album: 'Something', qid: String(++qid) });
 function advance(why) {
   if (seamless && upNext.length) { const n = upNext.shift(); log(why, 'into', n.title); start(n); }
@@ -53,9 +65,13 @@ async function handle(req, res) {
   if (req.headers.authorization !== 'Bearer mocktoken') return send(401, { error: 'missing or wrong token' });
   if (u.pathname === '/status') {
     tick();
-    const st = { ready: true, signedIn: true, playing, paused, volume: vol, quality,
-      nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date, format: 'lossless', sampleRate: '44.1', bitDepth: '16', positionMs: Math.round(shown()), durationMs: cur.dur } : null, agentHung: !!hung, agentPhase: hung };
+    const known = (now() - startedAt) * SPEED >= FORMAT_UNKNOWN_MS;
+    const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality,
+      nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date,
+        format: known ? 'lossless' : 'unknown', sampleRate: known ? '44.1' : '', bitDepth: known ? '16' : '', positionMs: Math.round(shown()), durationMs: cur.dur } : null,
+      agentHung: !!hung, agentPhase: hung };
     if (seamless) {
+      st.duringEnqueue = running === '/enqueue';
       if (st.nowPlaying) st.nowPlaying.queueItemId = cur.qid || '';
       const up = cur ? [...upNext.map((t) => ({ t, section: 'next-added' })), ...(autoplay ? [{ t: autoItem(), section: 'autoplay' }] : [])] : [];
       Object.assign(st, { crossfade, autoplay, upNext: up.slice(0, 5).map(({ t, section }) => ({ songId: t.id, queueItemId: t.qid, section })) });
@@ -64,6 +80,8 @@ async function handle(req, res) {
   }
   log(req.method, req.url);
   const q = Object.fromEntries(u.searchParams);
+  if (req.method === 'POST' && now() < readyAt && u.pathname !== '/quit' && !u.pathname.startsWith('/mock/'))
+    return send(503, { error: 'player not ready' });
   if (!seamless && ['/crossfade', '/enqueue', '/dequeue', '/autoplay'].includes(u.pathname)) return send(404, { error: 'unknown endpoint' });
   switch (u.pathname) {
     case '/play': {
@@ -76,7 +94,8 @@ async function handle(req, res) {
           return send(400, { ok: false, error: 'next=<id> needs nextAlbum=<id> and a song, numeric' });
         const n = q.next ? await lookup({ song: q.next, album: q.nextAlbum, storefront: q.storefront }) : null;
         // queue=single: the song alone replaces the queue, enqueued items included
-        setTimeout(() => { upNext = n ? [n] : []; start(t); log('now playing', cur.title, cur.dur, n ? `next ${n.title} ${n.qid}` : ''); }, 400);
+        const e0 = epoch;
+        setTimeout(() => { if (e0 !== epoch) return; upNext = n ? [n] : []; start(t); log('now playing', cur.title, cur.dur, n ? `next ${n.title} ${n.qid}` : ''); }, 400);
         if (!q.next) return send(200, { ok: true, hresult: '00000000', loadMs: 900 });
         await sleep(1150);   // paused, Play Next, paused and played
         return send(200, { ok: true, hresult: '00000000', loadMs: 900, ...(n ? { nextQueueItemId: n.qid } : { nextQueued: false }) });
@@ -88,7 +107,7 @@ async function handle(req, res) {
       if (q.at && !['next', 'end'].includes(q.at)) return send(400, { ok: false, error: 'at must be next or end' });
       if (!cur) return send(409, { ok: false, error: 'nothing playing' });
       const q0 = quits;
-      await sleep(400);   // the album page
+      await sleep(400 + enqueueDelay);   // the album page
       try {
         const t = await lookup(q);
         if (quits !== q0) return send(503, { error: 'the service is quitting' });   // a /quit answered meanwhile
@@ -97,7 +116,7 @@ async function handle(req, res) {
         if (quits !== q0) return send(503, { error: 'the service is quitting' });
         if (q.at === 'end') upNext.push(t); else upNext.unshift(t);
         log('enqueued', t.title, t.qid);
-        return send(200, { ok: true, hresult: '00000000', queueItemId: t.qid, loadMs: 750 });
+        return send(200, { ok: true, hresult: '00000000', queueItemId: NO_ID ? '' : t.qid, loadMs: 750 + enqueueDelay });
       } catch (e) { return send(500, { ok: false, error: String(e) }); }
     }
     case '/dequeue': {   // that item, or everything after the current one but autoplay; removed: how many were asked for
@@ -132,25 +151,52 @@ async function handle(req, res) {
       return send(200, { ok: true, hresult: '00000000', loadMs: 1200, ...(n && cur ? { nextQueueItemId: n.qid } : { nextQueued: false }) });
     }
     case '/previous': break;   // no history in the mock: accepted, nothing changes
-    case '/quit': quits++; cur = null; playing = paused = false; pos = 0; upNext = []; break;   // the mock keeps running for the next test
+    case '/quit': quits++; epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; break;   // the mock keeps running for the next test
     case '/seek': pos = +q.ms || 0; at = now(); break;
     case '/volume': vol = Math.min(1, Math.max(0, +q.v || 0)); break;   // clamped; missing: 0, as the service does
     case "/quality": quality = q.q; break;
     case '/mock/hang': hung = q.call || null; break;
     case '/mock/seamless': seamless = q.on !== '0'; if (!seamless) upNext = []; break;
+    case '/mock/enqueue-delay': enqueueDelay = Math.max(0, +q.ms || 0); break;
+    case '/mock/restart':   // a new process: nothing queued or playing, settings and volume kept
+      epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; auto = null; played = false; autoplayWanted = null; hung = null;
+      readyAt = now() + (q.ms !== undefined ? Math.max(0, +q.ms || 0) : +process.env.MOCK_READY_AFTER_MS || 5000);
+      log('restart, ready in', readyAt - now(), 'ms');
+      break;
     default: return send(404, { error: 'unknown endpoint' });
   }
   send(200, { ok: true, hresult: '00000000' });
 }
-// one request at a time, like the service's single dispatch thread; but a GET /status or POST /quit
-// that arrives while an /enqueue runs is answered at once (the service does that from the enqueue's
-// message pump). During /play and every other request it waits its turn.
-let line = Promise.resolve(), running = null;
-http.createServer((req, res) => {
-  const path = req.url.split('?')[0];
-  if (running === '/enqueue' && ((path === '/status' && req.method === 'GET') || (path === '/quit' && req.method === 'POST'))) {
-    handle(req, res).catch((e) => log('!!', e));
+// one request at a time, like the service's single dispatch thread. While an /enqueue runs, the
+// service's message pump takes a GET /status or POST /quit from anywhere in its queue, and a POST
+// /pause, /resume or /volume only when no other POST is queued ahead of it (the order between
+// commands holds). During /play and every other request everything waits its turn.
+const NESTED = new Set(['/pause', '/resume', '/volume']);
+const queue = [];
+let running = null;
+function nestedPick() {
+  let blocked = false;   // a request outside the set waits ahead: the commands behind it keep their place
+  for (let i = 0; i < queue.length; i++) {
+    const { path, req } = queue[i];
+    if ((path === '/status' && req.method === 'GET') || (path === '/quit' && req.method === 'POST')) return i;
+    if (req.method !== 'POST') continue;
+    if (NESTED.has(path) && !blocked) return i;
+    blocked = true;
+  }
+  return -1;
+}
+function pump() {
+  if (running === '/enqueue') {
+    for (let i; (i = nestedPick()) >= 0;) { const r = queue.splice(i, 1)[0]; handle(r.req, r.res).catch((e) => log('!!', e)); }
     return;
   }
-  line = line.then(async () => { running = path; try { await handle(req, res); } finally { running = null; } }).catch((e) => log('!!', e));
+  if (running || !queue.length) return;
+  const r = queue.shift();
+  running = r.path;
+  handle(r.req, r.res).catch((e) => log('!!', e)).finally(() => { running = null; pump(); });
+  pump();   // an /enqueue just started: let waiting nested requests through
+}
+http.createServer((req, res) => {
+  queue.push({ req, res, path: req.url.split('?')[0] });
+  pump();
 }).listen(PORT, '127.0.0.1', () => log('mock on', PORT));
