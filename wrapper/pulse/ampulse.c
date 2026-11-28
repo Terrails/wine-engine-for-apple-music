@@ -44,6 +44,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <pulse/def.h>
+#include <pulse/error.h>
 #include <pulse/mainloop.h>
 #include <pulse/sample.h>
 #include <pulse/stream.h>
@@ -456,6 +458,26 @@ EXPORT void pa_stream_set_suspended_callback(pa_stream *s, pa_stream_notify_cb_t
     static setter_t orig;
     if (!orig && !(orig = (setter_t)real("pa_stream_set_suspended_callback"))) abort();
     set_chained(s, cb, ud, orig, offsetof(struct tracked, suspended), on_suspended);
+}
+
+/* The app never records, but Wine's winepulse probes every capture device (a record stream each)
+ * when a process first creates an MMDeviceEnumerator; in amd.exe that is the UI thread, at the
+ * first playback. A source PipeWire left in its error state (a capture device whose start failed)
+ * never answers the stream's creation, and libpulse gives up only after its 30 s reply timeout:
+ * the UI thread hangs that long. Refuse record streams at once; winepulse then keeps its
+ * default period for those devices. AM_AUDIO_CAPTURE=1 lets them through. */
+EXPORT int pa_stream_connect_record(pa_stream *s, const char *dev, const pa_buffer_attr *attr, pa_stream_flags_t flags)
+{
+    static int (*orig)(pa_stream *, const char *, const pa_buffer_attr *, pa_stream_flags_t);
+    static int allow = -1;
+    if (allow < 0) { const char *e = getenv("AM_AUDIO_CAPTURE"); allow = e && *e == '1'; }
+    if (allow)
+    {
+        if (!orig && !(orig = real("pa_stream_connect_record"))) abort();
+        return orig(s, dev, attr, flags);
+    }
+    if (diag()) say("record stream on '%s' refused (no capture)", dev ? dev : "(default)");
+    return -PA_ERR_NOTSUPPORTED;
 }
 
 /* The agent opens a new stream for each track (or format), and winepulse asks for
