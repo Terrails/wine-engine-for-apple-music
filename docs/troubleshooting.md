@@ -199,9 +199,37 @@ lines" below): look for `underflow`, `write gap` and `no writes` lines at the ti
 at the `underflows` and `write gaps` counts of the 10-minute summaries in long sessions.
 
 To measure instead of listening, `dev/gapmon.py` follows the engine's stream and the default
-sink's monitor and logs silent gaps inside music with the track position
-([development.md](development.md)). Attaching any monitor to the stream causes one click itself
-(the graph changes).
+sink's monitor and logs silent gaps inside music with the track position, and PipeWire's own xrun
+counts (`XRUN` lines, from `pw-top`) ([development.md](development.md)). Attaching any monitor to
+the stream causes one click itself (the graph changes), once per track; `--no-stream` leaves the
+stream alone and watches only the sink.
+
+For clicks that come only after hours, `dev/longrun.sh <hours>` plays to a null sink unattended
+(`--load` adds CPU load) and logs gapmon's `SILENCE` and `XRUN` lines to
+`$AM_LOG_DIR/longrun-gapmon.log`, with memory and registry size samples in
+`$AM_LOG_DIR/longrun.log`. A `SILENCE` inside music, or an `XRUN` on the sink or the `Apple Music`
+node, is the finding to report, with the `ampulse:` lines of `amd.log` at that time.
+
+## No sound after resuming
+
+Seen once after a long pause with a suspend in between: the stream was there and the position
+advanced, but nothing was heard; the next song played normally. If it happens, before you skip or
+restart anything:
+
+1. Look at `amd.log` (or `amd.1.log` ... if the service was restarted since; `bin/amd` keeps five
+   runs) around the resume: the `clock:` line of a suspend, the `state:` lines, and the `ampulse:`
+   lines of the stream (`uncorked`, then `silent for 2 s while uncorked` means the agent writes
+   zeros; `no writes for 2 s while uncorked` means it writes nothing; `sink suspended` points at the
+   audio server).
+2. Compare the stream with its sink: `pactl list sink-inputs` (corked? muted? which sink?) and a
+   few seconds of each, `parec --monitor-stream=<index>` and `parec -d <sink>.monitor`. Sound on the
+   stream but not on the sink points at the link or the device, not at the engine.
+3. Try, in this order, what brings it back, and report which one did: `bin/amctl pause` then
+   `resume`; a seek to the current position; moving the stream to another sink and back
+   (`pactl move-sink-input`); `next` then `previous`.
+
+`dev/pausetest.sh` reproduces the case on a null sink and runs these steps itself, including a
+suspend that you start ([development.md](development.md)).
 
 ### Audio stream lines
 

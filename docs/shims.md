@@ -40,8 +40,11 @@ hot-patches the implementations in kernelbase so direct callers see the same, an
   (`GetCurrentPackageFullName`, `GetCurrentPackageId`, `GetCurrentPackageInfo`,
   `GetCurrentApplicationUserModelId`, 29 functions in all). Under Wine nothing is installed as a
   package, so these fail with `APPMODEL_ERROR_NO_PACKAGE` and the app stops. ampkg answers them
-  with the identity of the tested package (`AppleInc.AppleMusicWin_1.1792.39942.0_x64__nzyj5cx40ttqa`,
-  application ID `App`); the package path is the executable's directory. *App-specific: the
+  with the app's package identity (`AppleInc.AppleMusicWin_<version>_x64__nzyj5cx40ttqa`,
+  application ID `App`); the package path is the executable's directory. The version is read at
+  start-up from `AppxManifest.xml` in that directory (the `Version` of its `<Identity>` element);
+  if the file is missing or has no usable version, the tested build's `1.1792.39942.0` is used (`WINEDEBUG=warn+ampkg` shows
+  that case, `+ampkg` the full name it settled on). *App-specific: the
   general fix would be MSIX deployment in Wine.*
 - **`compat.c`: functions Wine lacks or gets wrong here.**
   - `CreateDispatcherQueueController` is redirected to amshim's implementation.
@@ -192,7 +195,7 @@ shared helpers; the `OV_*`/`INIT_*` functions live in `ov_<area>_*.c`.
 | `amshim_storage.*`, `ov_storage_*.c` | `ApplicationData`, `StorageFolder`/`StorageFile` (basic properties, rename, move, copy), `FileIO` |
 | `ov_collections.c`, `amshim_settings.c` | settings containers; the ApplicationData ones persist in the registry (below) |
 | `ov_threading.c`, `ov_dispatcher.c` | `Windows.System.Threading`, DispatcherQueue for both `Windows.System` and `Microsoft.UI.Dispatching` (a message-only window per queue) |
-| `ov_resources.c` | resource lookups served by the app's bundled MRT Core from `resources.pri`, opened by explicit path |
+| `ov_resources.c` | resource lookups served by the app's bundled MRT Core from `resources.pri`, opened by explicit path, in a resource context whose `Language` is Wine's user locale with `en-US` after it (`de-DE;en-US`; `+amshim` traces `MRT context Language=...`). Without that context MRT Core answers in English whatever the locale |
 | `ov_package.c`, `ov_uri.c`, `ov_crypto.c`, `ov_urldecoder.c` | `Package`/`PackageId` (from ampkg's identity), `Uri` on urlmon, hashing on bcrypt, `WwwFormUrlDecoder` |
 | `ov_datareader.c`, `ov_buffer.c`, `ov_vector.c` | streams and buffers |
 | `ov_globalization.c` | `NumeralSystemTranslator`, `DecimalFormatter` (formatting only), `LoggingChannel` → `amlog[...]` lines |

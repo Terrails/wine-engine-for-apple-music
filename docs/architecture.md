@@ -219,8 +219,12 @@ the track's context menu, as the UI builds it (`wrapper/src/play.c`):
    title, and for Play Next only the item after the one naming the track. The localised titles come
    from the app's own resources, as its menu builder gets them:
    `ResourceLoader.GetForViewIndependentUse("AMP.Services/Resources").GetString(key)` with the keys
-   `ObjectMenu_PlayNext/Title` and `ObjectMenu_AddToQueue/Title` (through amshim and MRT Core, in
-   Wine's locale), looked up once per process. Add to Queue has no positional fallback, because the
+   `ObjectMenu_PlayNext/Title` and `ObjectMenu_AddToQueue/Title` (through amshim and MRT Core),
+   looked up once per process. amshim's lookup (`mrt_lookup()` in `shim/ov_resources.c`) passes MRT
+   Core a resource context whose `Language` is Wine's user locale followed by `en-US` (from `LANG` /
+   `LC_ALL`, e.g. `de-DE;en-US`); MRT Core's default context would answer in English whatever the
+   locale. A locale the app's `resources.pri` lacks falls back to `en-US`. Not yet tried on the real
+   engine in another language. Add to Queue has no positional fallback, because the
    item in its place would be Create Station, which may replace playback (not tried). Without an
    Add to Queue item, `at=end` runs Play Next and then moves the new item behind the last other
    item of section 3 (`IPlayQueue` slot 14, waited for up to 2 s); if the move fails, the item is

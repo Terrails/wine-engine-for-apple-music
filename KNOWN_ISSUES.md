@@ -62,8 +62,9 @@ the track's context menu the way the app's UI does and runs its "Play Next" item
 with the app's own resource keys), else by its English title, and Play Next also as the item after
 the one naming the track. Without an Add to Queue item, `at=end` runs Play Next and moves the new
 item behind the last added song (if that move fails, the song is taken out again and the answer is
-a 500 with the move's HRESULT). The lookup in other UI languages has not been tried on the real
-engine yet. Building the menu needs a
+a 500 with the move's HRESULT). The titles are looked up in Wine's user locale (from `LANG`/`LC_ALL`),
+with English as the fallback; before, the lookup always gave the English titles. The lookup in other
+UI languages has not been tried on the real engine yet. Building the menu needs a
 clipboard check that Wine cannot answer; the service redirects it (nothing is ever on the
 clipboard). A later app version may change the menu.
 
@@ -124,8 +125,10 @@ installed the Apple Root CA.
 ### `rootFeatureName.NotEmpty()` assertion on every play
 
 `AMP.Services` logs a failed assertion `rootFeatureName.NotEmpty()` for every play request from
-the wrapper, most likely because the app's UI normally passes a metrics feature name along with
-the request. Playback is not affected.
+the wrapper. By the code of `AMP.Services.dll`, the root feature name comes from the page's metrics
+topic or the UI context the play starts from (library, made for you, pins, sidebar), not from the
+play action, and no settable property for it was found. The line is cosmetic: playback is not
+affected.
 
 **Workaround:** none needed; ignore the line.
 
@@ -176,16 +179,17 @@ upon (for example library changes made on another device) has not been checked.
 **Workaround:** if changes made elsewhere do not show up, restart the service; the engine checks
 its cloud library when it starts.
 
-### Only one app version is supported
+### Only one app build is supported
 
-The wrapper and `ampkg.dll` are written against Apple Music for Windows 1.1792.39942.0: the
-package identity `ampkg.dll` reports is fixed to that version, and the wrapper calls the app's
-interfaces by vtable slot and interface ID taken from it. `setup-prefix.sh` therefore accepts only
-that package (checksum checked). Reading the identity from the package's `AppxManifest.xml` at run
-time would remove one of these ties; the vtable slots would still need checking for each new
-version.
+The wrapper and the shims call the app's interfaces by vtable slot and interface ID taken from
+Apple Music for Windows 1.1792.39942.0, and `wrapper/src/jsvalues.c` depends on a layout detail of
+its `JavaScriptCoreV8.dll`. `setup-prefix.sh` therefore accepts only that package (checksum checked),
+or a package whose engine code is the same as that build's (`tools/codehash.py`, for example a
+re-signed package; [docs/install.md](docs/install.md)). The package version `ampkg.dll` reports is
+read from the installed `AppxManifest.xml`. A build with other code needs its vtable slots,
+interface IDs and the `JavaScriptCoreV8` layout checked before it can be supported.
 
-**Workaround:** `AM_ALLOW_UNTESTED_MSIX=1` accepts another version at your own risk
+**Workaround:** `AM_ALLOW_UNTESTED_MSIX=1` accepts another build at your own risk
 ([docs/install.md](docs/install.md)).
 
 ### The service may exit with `FATAL exception 80000003`
@@ -194,18 +198,6 @@ The app has a race in its store bag code (a dictionary finalized twice). It has 
 since the shim returns proper cache headers, but it is still in the app and can end the service.
 
 **Workaround:** start the service again.
-
-### App files with special characters keep their encoded names
-
-The package stores some file names percent-encoded, and `setup-prefix.sh` unpacks them with
-`unzip`, which keeps them that way (about 20 files, e.g. `Black%20%26%20White.icc`,
-`MetadataBadge_HDR10%2B.svg`); the Windows installer would decode them. The package's own
-bookkeeping files (`AppxManifest.xml`, `AppxBlockMap.xml`, ...) are copied into the app folder as
-well, and a refresh with another package version keeps files the new version no longer has.
-Nothing has been seen to fail because of it.
-
-**Workaround:** none needed so far. For a clean app folder, delete
-`$AM_PREFIX/drive_c/Program Files/AppleMusic` and run `setup-prefix.sh` again.
 
 ## Scripts
 
@@ -234,11 +226,3 @@ command while the service is (re)starting.
 The service has one engine and no notion of clients. Any UI or `bin/amctl` that sends a command
 controls the same playback; UIs that assume they own playback (the Sidra fork does) will stop or
 pause what another client started.
-
-## Menu labels are always English
-
-The shim's resource lookup (`shim/ov_resources.c`, `mrt_lookup()`) asks the app's MRT Core for the
-main resource map with its default context, which resolves to English whatever `LANG`/`LC_ALL` say
-(Wine takes the locale: `Setting AppleLocale: de_DE`; `resources.pri` has DE-DE). The Play Next and
-Add to Queue labels are therefore matched in English only; a localised test of `/enqueue` is not
-meaningful until the lookup honours the language. Not fixed (needs a running engine to test).

@@ -94,6 +94,10 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - `ampkg.dll`: package identity for the unpackaged app, audio client fixes (no leaked streams,
   no signalled-after-close event handles, no permanent idle stream), the TLS client certificate
   fixes the push service needs, optional agent log.
+- The app's resource strings (among them the menu titles `/enqueue` matches) follow Wine's user
+  locale (`LANG`/`LC_ALL`), with English as the fallback, instead of always being English.
+- `ampkg.dll` reports the package version from the installed `AppxManifest.xml` instead of a
+  fixed one.
 - The agent log (`AM_AGENT_OSLOG`) no longer ends the agent's logging on long messages; new
   `AM_AGENT_OSLOG=play` mode, wall-time stamps, and masked values in the lease/key `play>` lines.
 - `amps.dll`: `IInspectable`/`IAsyncInfo` and `IAsyncOperation<HSTRING>` proxy/stubs.
@@ -110,6 +114,10 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   integration (`winemenubuilder`: no menu entries or file associations), and installs
   `vcrun2022`, `dxvk` and `sandbox` with winetricks. All downloads and builds happen before the
   first Wine command; on failure it names the step. Idempotent.
+- The app folder is installed with decoded file names (as the Windows installer does) and replaced
+  on each setup, so nothing of an older package stays.
+- A re-signed or re-packaged package with the tested build's code is accepted without
+  `AM_ALLOW_UNTESTED_MSIX` (`tools/codehash.py`, `tools/known-build.txt`).
 - `setup-prefix.sh --check` checks the requirements only (including a test compile with
   `winegcc`) and changes nothing.
 - `tools/fetch-metadata.sh` downloads the Windows SDK and Windows App SDK metadata from nuget.org
@@ -123,5 +131,9 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - `test/mock-daemon.mjs`: the API with a clock instead of audio, for testing UIs without Wine or
   sound.
 - `dev/`: experiment program (`lab.exe`), agent run/debug helpers, a dropout monitor.
+- `dev/gapmon.py`: `--sink`, `--no-stream` for long runs, PipeWire xrun counts (`XRUN`) and a summary
+  at the end.
+- `dev/pausetest.sh`: reproduces silence after a long pause (or a suspend) on a null sink and tries
+  remedies; `dev/longrun.sh`: hours-long unattended runs with dropout and memory logging.
 - Documentation: installation, configuration, API, architecture, shims, troubleshooting,
   development, known issues.

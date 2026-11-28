@@ -141,13 +141,24 @@ sha256sum /path/to/MusicPackage_1.1792.39942.0_x64.msix
 ```
 
 A `.Msixbundle` of the same version works too: `setup-prefix.sh` extracts the x64 `.msix` from
-it and checks that. The script checks the package itself and refuses any other file. The reason: the wrapper calls
-into the app's interfaces by vtable slot and interface ID, typed in from this exact version; a
+it and checks that. The script checks the package itself and refuses any other build. The reason: the wrapper calls
+into the app's interfaces by vtable slot and interface ID, typed in from this exact build; a
 different build can move them and fail in ways that look like random crashes.
 
+The package is accepted in one of two ways, and the script prints which one applied
+(`package accepted: ...`):
+
+- **the tested package**: the version and the x64 `.msix` SHA-256 are the ones above;
+- **the tested build's code**: the package has a different checksum or version, but the engine's
+  code in it is the same. `tools/codehash.py` hashes the section names and section data of every
+  `.dll` and `.exe` in the unpacked package (except `AppleMusic.exe`, which the engine never runs)
+  and every `.winmd` whole, so signatures, PE checksums and time stamps do not count; the result must
+  equal `tools/known-build.txt`. This accepts a re-signed or re-packaged build of the same code
+  (not tried with a real one yet).
+
 If you have a newer version, you can try it at your own risk with
-`AM_ALLOW_UNTESTED_MSIX=1 ./setup-prefix.sh <file>`. The script then accepts a package whose
-checksum or version differs (it still has to be an x64 Apple Music package) and prints a warning.
+`AM_ALLOW_UNTESTED_MSIX=1 ./setup-prefix.sh <file>`. The script then accepts a package that
+passes neither check (it still has to be an x64 Apple Music package) and prints a warning.
 Expect breakage; if it works, please report the version.
 
 ## Clone and build
@@ -239,8 +250,12 @@ What the script does, in order:
 6. Turns Wine's crash dialog off and disables Wine's Bluetooth driver `winebth.sys`, deleting the
    devices it recorded (it records every Bluetooth device the host sees in the registry, and the
    growing registry makes playback stutter; see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)).
-7. Copies the app to `C:\Program Files\AppleMusic` in the prefix and adds `ampkg.dll` to the
-   imports of the prefix's copy of `AMPLibraryAgent.exe`.
+7. Installs the app into `C:\Program Files\AppleMusic` in the prefix (`tools/installapp.py`): the
+   folder is built anew from the unpacked package, with the package's percent-encoded file names
+   decoded as the Windows installer does (`Black & White.icc`, not `Black%20%26%20White.icc`) and
+   without the zip's `[Content_Types].xml`, then swapped in for the old one, so nothing of an older
+   package stays. It adds `ampkg.dll` to the imports of the prefix's copy of `AMPLibraryAgent.exe`.
+   `amd.exe` (and `lab.exe`) are copied in again by the next `bin/amd` (`dev/lab.sh`).
 8. Installs the shims built in step 4 (`shim/install.sh`): `ampkg.dll`, `amshim.dll` with its
    WinRT class registrations, `amps.dll`, `amcertreq.dll`, `webauthn.dll`, `bcp47mrm.dll`.
 9. Registers the engine's COM classes, generated from the package's own `AppxManifest.xml`
@@ -376,11 +391,15 @@ git pull
 ```
 
 `bin/amd` rebuilds the wrapper when its sources changed, but the shims are only installed by
-`setup-prefix.sh` (or `shim/install.sh`), so run setup after every update. Your sign-in, library and settings stay in the prefix. Read
-[CHANGELOG.md](../CHANGELOG.md) for changes that need more.
+`setup-prefix.sh` (or `shim/install.sh`), so run setup after every update. Each run replaces the
+app folder `C:\Program Files\AppleMusic` with a fresh copy of the package (step 7 above); `bin/amd`
+puts `amd.exe` back on its next start. Your sign-in, library and settings stay in the prefix: they
+are not in the app folder. Read [CHANGELOG.md](../CHANGELOG.md) for changes that need more.
 
 A new version of the Apple Music app needs a release of this project that supports it (or
-`AM_ALLOW_UNTESTED_MSIX=1`, above).
+`AM_ALLOW_UNTESTED_MSIX=1`, above), unless its engine code is the tested build's
+("Expected version and checksums"). The package version `ampkg.dll` reports to the app is read from
+the installed `AppxManifest.xml` at start-up.
 
 ## Uninstalling
 

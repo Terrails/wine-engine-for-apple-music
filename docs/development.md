@@ -24,7 +24,9 @@ addition:
 
 - Python 3 with the packages in `requirements.txt` (`dnfile`, which brings `pefile`), in a
   virtual environment if you like; point `AM_PYTHON` at its interpreter.
-  `dev/gapmon.py` also needs `pip install -r dev/requirements.txt` (numpy) and `parec`.
+  `dev/gapmon.py` also needs `pip install -r dev/requirements.txt` (numpy), `parec` and `pactl`,
+  and `pw-top` for its xrun counts; `dev/longrun.sh` runs it with `python3`, so numpy must be there.
+  `dev/pausetest.sh` and `dev/longrun.sh` need `curl`, `pactl` and `parec`.
 - Node.js 18 or later for the mock service (`test/mock-daemon.mjs`).
 - `llvm-objdump` (or any objdump with PE support) if you use `dev/disfn.py`.
 
@@ -98,8 +100,8 @@ repository; it is produced on your machine.
 | `shim/` | `amshim.dll`: runtime `amshim_rt.c`, `amshim_async.c`, area helpers `amshim_<area>.{c,h}`, overrides `ov_*.c`, `classes.txt`, `amshim.spec`, `build.sh`, `install.sh` |
 | `shim/ampkg/` | `ampkg.dll`, one file per topic (overview in `ampkg.h`) |
 | `shim/ps/`, `shim/certreq/`, `shim/webauthn/`, `shim/bcp47mrm/` | `amps.dll`, `amcertreq.dll`, the two stubs ([shims.md](shims.md)) |
-| `tools/` | build-time tools: `gen.py` + `wmd.py` (metadata → C), `winmd.py` + `q` (metadata query), `fetch-metadata.sh`, `addimport.py` (adds an import to a PE file), `addroot.c` (adds a certificate to the prefix's Root store), `geniids.py`, `genagentreg.py` (the agent's COM registration from the package's `AppxManifest.xml`) |
-| `dev/` | experiments and diagnostics: `lab/lab.c` + `lab.sh`, `run-agent.sh`, `dbg-agent.sh`, `disfn.py`, `gapmon.py` |
+| `tools/` | build-time tools: `gen.py` + `wmd.py` (metadata → C), `winmd.py` + `q` (metadata query), `fetch-metadata.sh`, `addimport.py` (adds an import to a PE file), `addroot.c` (adds a certificate to the prefix's Root store), `geniids.py`, `genagentreg.py` (the agent's COM registration from the package's `AppxManifest.xml`), `codehash.py` + `known-build.txt` (the package check, below), `installapp.py` (the app folder with decoded file names) |
+| `dev/` | experiments and diagnostics: `lab/lab.c` + `lab.sh`, `run-agent.sh`, `dbg-agent.sh`, `disfn.py`, `gapmon.py`, `pausetest.sh`, `longrun.sh` |
 | `test/mock-daemon.mjs` | the mock service ([api.md](api.md)) |
 | `docs/` | this documentation |
 
@@ -201,7 +203,8 @@ returned by the app is.
 ## Diagnostics in dev/
 
 The shell scripts work in `$AM_PREFIX`, write to `$AM_LOG_DIR` and refuse to run while the
-service does. `gapmon.py` needs the service running; `disfn.py` only reads files.
+service does (`pausetest.sh` and `longrun.sh` start it themselves, on a null sink). `gapmon.py`
+needs the service running; `disfn.py` only reads files.
 
 - **`dev/run-agent.sh <logname> [seconds=60] [WINEDEBUG]`**: runs `AMPLibraryAgent.exe -Embedding`
   alone, as COM would start it, with `err,fixme,warn+seh,+amshim,+ampkg` by default; log
@@ -215,14 +218,56 @@ service does. `gapmon.py` needs the service running; `disfn.py` only reads files
   disassembly of one function from an `llvm-objdump -d` listing of the same file, with imports
   and strings resolved. Without `--all` only calls, returns and lines that reference data are
   shown. Use it to read what the app does around an address from a backtrace.
-- **`dev/gapmon.py <seconds>`** (run with `python3 -I`): watches the engine's audio. It logs
-  `SILENCE` (digital silence of 5 ms or more inside music on the default sink's monitor, with
-  the track position from the service), `GAP` (silence on the engine's own stream) and stream
-  events (appearing, corking). A `SILENCE` without a `GAP` at the same moment is a dropout. It
-  only reads; note that attaching a monitor to the stream causes one click itself. Run it with
-  playback routed to a null sink for unattended measurements. Without any monitor, the `ampulse:`
-  lines in `amd.log` show underflows, write gaps and silence on the stream's side
-  ([troubleshooting.md](troubleshooting.md), "Audio stream lines").
+- **`dev/gapmon.py <seconds> [--sink <name>] [--no-stream]`** (run with `python3 -I`): watches the
+  engine's audio. It logs `SILENCE` (digital silence of 5 ms or more inside music on the sink's
+  monitor, with the track position from the service), `GAP` (silence on the engine's own stream),
+  `XRUN` (PipeWire's xrun counter, the `ERR` column of `pw-top -b`, rose on the sink or on the
+  `AM_AUDIO_NAME` node; sampled every `AM_GAPMON_XRUN_S` seconds, default 60, and skipped without
+  `pw-top`) and stream events (appearing, corking). A `SILENCE` without a `GAP` at the same moment is
+  a dropout. `--sink` watches that sink instead of the default one (a null sink for unattended
+  runs). It only reads, but attaching a monitor to the stream causes a click itself, once per track:
+  `--no-stream` does not attach (no `GAP` lines), use it for long runs. On exit (also `SIGTERM` or
+  Ctrl-C) it prints a summary: the `SILENCE` count per hour with the time and track of each, and the
+  xruns per node. `AM_TOKEN` overrides the prefix's token (`mocktoken` for the mock). Without any
+  monitor, the `ampulse:` lines in `amd.log` show underflows, write gaps and silence on the stream's
+  side ([troubleshooting.md](troubleshooting.md), "Audio stream lines").
+- **`dev/pausetest.sh <pause> [--left <s>] [--enqueue] [--suspend] [--quality aac|lossless|hires]
+  [--song <id> --album <id>] [--storefront <cc>] [--attach]`**: reproduces "no sound after a long
+  pause". It starts `bin/amd` on the null sink `am_pausetest` (volume 0.5, `AM_AGENT_OSLOG=play`),
+  checks that the engine's stream is on that sink before anything plays, plays `AM_TEST_SONG` of
+  `AM_TEST_ALBUM` alone, measures the sink's level (L0), pauses for `<pause>` (seconds, or minutes
+  with `m`: `120`, `2m`; wall-clock time, a suspend included), resumes and measures again (L1).
+  Silent means a peak below 1e-4 over 2 s of the sink's monitor (not the stream's, which would
+  click). `--left` seeks to that many seconds before the end first, `--enqueue` queues the album's
+  next song as Sidra does (its track order from the public iTunes lookup), `--quality` sets the
+  quality for the run and puts the old one back at the end. `--suspend` only **prints** the command
+  that suspends the machine (`sudo rtcwake -m mem -s 120`) for you to run; the script notices the
+  resume (the wall clock jumps against the monotonic one) and logs it. If L1 is silent it runs the
+  snapshot script `AM_CAPTURE` if there is one, then tries remedies until one brings the sound back:
+  R1 `/pause` + `/resume`, R2 `/seek` to the position, R3 moving the stream to a second null sink and
+  back (WirePlumber may then remember `am_pausetest` as the stream's target: check
+  `~/.local/state/wireplumber/restore-stream` afterwards), R4 `/next` + `/previous`. It prints one
+  result line and appends it to `$AM_LOG_DIR/pausetest.log`, e.g.
+  `2026-11-27T21:03 pause=120 suspend=yes suspended_s=118 left=19 enqueue=yes quality=aac song=1874566419 L0=0.31 L1=0.00 remedy=R4`
+  (`song` is the song that actually played). `--attach` drives a service already running on
+  `AM_PORT` instead, such as the mock (`AM_TOKEN=mocktoken`): no `bin/amd`, no sink, levels `n/a`,
+  no remedies. At the end it pauses, quits the service and unloads the sinks; if `amd.exe` does not
+  exit, the sinks stay loaded (unloading them would move a playing stream to your speakers) and the
+  script prints what to run.
+- **`dev/longrun.sh <hours> [--load] [--enqueue] [--attach] [--song <id> --album <id>]
+  [--storefront <cc>]`**: an hours-long listening run on the null sink `am_longrun` (volume 0.5),
+  for dropouts and memory growth. It plays the album with the engine's autoplay on (and sets
+  autoplay back to what it was at the end), runs `gapmon.py --sink am_longrun --no-stream` for the
+  whole run, and every `AM_LONGRUN_SAMPLE_S` seconds (default 600) logs a `sample` line: state,
+  track, RSS in MB of `amd.exe` and `AMPLibraryAgent.exe`, the size of `system.reg` and `user.reg`,
+  and the CPU seconds of the prefix's wineserver. A track that ends with nothing after it is logged as
+  `NOT PLAYING` and the album started again. `--load` adds two busy loops per core for the whole run,
+  `--enqueue` an `/enqueue` at every track change (the album's tracks in turn, or
+  `AM_LONGRUN_TRACKS`). It checks every 5 s that the stream is still on `am_longrun` and pauses and
+  stops (`ABORT`) if it is not. Output: `$AM_LOG_DIR/longrun.log` (samples and events) and
+  `$AM_LOG_DIR/longrun-gapmon.log` (gapmon's lines; its summary is repeated at the end). `--attach`
+  uses a running service on `AM_PORT`, such as the mock (RSS `n/a`; the sink is still loaded for
+  gapmon). Exit and Ctrl-C clean up as `pausetest.sh` does.
 - **`AM_AGENT_OSLOG=play`** shows only the agent's `play>` lines (with masked values for leases,
   keys and stopping), light enough to leave on for long sessions; `AM_AGENT_OSLOG=1` shows all of
   the agent's log ([troubleshooting.md](troubleshooting.md), "Agent log").
