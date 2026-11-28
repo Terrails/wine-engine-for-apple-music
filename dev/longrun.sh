@@ -102,7 +102,7 @@ sleep_s() { sleep "$1" & SLEEPER=$!; wait $SLEEPER; SLEEPER=; }
 # the Apple Music stream: "<index> <corked 0|1> <sink name>" of the newest one, or nothing
 stream() {
     { pactl -f json list sink-inputs; echo '#'; pactl -f json list sinks; } 2>/dev/null | python3 -I -c 'import json,sys
-a, b = sys.stdin.read().split("\n#\n")
+a, b = sys.stdin.read().split("#\n", 1)
 try:
     s = [x for x in json.loads(a) if x["properties"].get("application.name") == "Apple Music"]
     names = {x["index"]: x["name"] for x in json.loads(b)}
