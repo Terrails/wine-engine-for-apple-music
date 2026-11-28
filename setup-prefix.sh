@@ -16,14 +16,15 @@
 # Steps:
 #   - check the tools it needs (including a test compile with winegcc); refuse while the service
 #     or the agent runs
-#   - verify the package (version + SHA-256; a bundle has the x64 .msix extracted from it) and
-#     unpack it into $AM_CACHE_DIR/msix/<version>
+#   - verify the package (version + SHA-256, or the same engine code as the tested build; a bundle
+#     has the x64 .msix extracted from it) and unpack it into $AM_CACHE_DIR/msix/<version>
 #   - download the Apple Root CA (apple.com, SHA-256 checked) and the Windows SDK / Windows App SDK
 #     metadata (nuget.org, tools/fetch-metadata.sh), build the wrapper and all shims; nothing up
 #     to here runs Wine or touches the prefix
 #   - create the prefix (no desktop menu entries/file associations); winetricks vcrun2022 dxvk,
 #     then sandbox; crash dialog off; no Bluetooth
-#   - copy the app into "C:\Program Files\AppleMusic"; AMPLibraryAgent.exe gets ampkg.dll
+#   - install the app into "C:\Program Files\AppleMusic" (file names decoded, nothing left from an
+#     older package); AMPLibraryAgent.exe gets ampkg.dll
 #     prepended to its imports; the shims (shim/install.sh)
 #   - COM registration of the agent (proxy DLL import patched; the .reg is generated from the
 #     package's AppxManifest.xml by tools/genagentreg.py)
@@ -125,19 +126,27 @@ else
 fi
 PKG_SUM="$(sha256 "$MSIX")"
 [ "$KIND" = msix ] || echo "$INNER inside the bundle: SHA-256 $PKG_SUM" >&2
-if [ "$PKG_SUM" != "$MSIX_SHA256" ] || [ "$VERSION" != "$MSIX_VERSION" ]; then
-    echo "package: version $VERSION, x64 .msix SHA-256 $PKG_SUM" >&2
-    echo "tested:  version $MSIX_VERSION, x64 .msix SHA-256 $MSIX_SHA256" >&2
-    [ "$AM_ALLOW_UNTESTED_MSIX" = 1 ] ||
-        die "untested package; set AM_ALLOW_UNTESTED_MSIX=1 to try it anyway (the shims and hard-coded interface IDs may not match)"
-    echo "warning: AM_ALLOW_UNTESTED_MSIX=1: continuing with an untested package" >&2
-fi
 case "$VERSION" in ''|*/*|*..*) die "$IN: no usable version in the manifest" ;; esac
 
-# the unpacked copy is recorded with the .msix hash
+# The unpacked copy is recorded with the .msix hash. A package is accepted when it is the tested
+# .msix, or when the engine's code in it (tools/codehash.py) equals the tested build's
+# (tools/known-build.txt: a re-signed or re-packaged build with the same code). The check needs the
+# unpacked files, so they go into $STAGE.tmp first and are only renamed to $STAGE once accepted.
 STAGE="$AM_CACHE_DIR/msix/$VERSION"
-if [ "$(cat "$STAGE.complete" 2>/dev/null)" != "$PKG_SUM" ] || [ ! -f "$STAGE/AppxManifest.xml" ]; then
-    say "unpacking into $STAGE"
+CODE_LIST="$ROOT/tools/known-build.txt"
+code_matches() {   # <unpacked dir>
+    "$AM_PYTHON" -I "$ROOT/tools/codehash.py" "$1" | cmp -s - "$CODE_LIST"
+}
+if [ "$PKG_SUM" = "$MSIX_SHA256" ] && [ "$VERSION" = "$MSIX_VERSION" ]; then
+    ACCEPT="the tested package"
+else
+    ACCEPT=
+fi
+UNPACKED=
+if [ "$(cat "$STAGE.complete" 2>/dev/null)" = "$PKG_SUM" ] && [ -f "$STAGE/AppxManifest.xml" ]; then
+    CHECKDIR="$STAGE"
+else
+    say "unpacking into $STAGE.tmp"
     mkdir -p "$AM_CACHE_DIR/msix"
     rm -rf "$STAGE.tmp" "$STAGE.tmp.msix" "$STAGE.complete"
     mkdir -p "$STAGE.tmp"
@@ -145,6 +154,25 @@ if [ "$(cat "$STAGE.complete" 2>/dev/null)" != "$PKG_SUM" ] || [ ! -f "$STAGE/Ap
     [ "$(manifest_field ProcessorArchitecture < "$STAGE.tmp/AppxManifest.xml")" = x64 ] || die "not an x64 package"
     [ "$(manifest_field Version < "$STAGE.tmp/AppxManifest.xml")" = "$VERSION" ] || die "package version mismatch"
     [ -f "$STAGE.tmp/AMPLibraryAgent.exe" ] || die "no AMPLibraryAgent.exe in the package"
+    CHECKDIR="$STAGE.tmp"
+    UNPACKED=1
+fi
+if [ -z "$ACCEPT" ]; then
+    if code_matches "$CHECKDIR"; then
+        ACCEPT="a package with the tested build's code (tools/known-build.txt), version $VERSION"
+    else
+        echo "package: version $VERSION, x64 .msix SHA-256 $PKG_SUM" >&2
+        echo "tested:  version $MSIX_VERSION, x64 .msix SHA-256 $MSIX_SHA256; its code differs (tools/codehash.py)" >&2
+        if [ "$AM_ALLOW_UNTESTED_MSIX" != 1 ]; then
+            [ -z "$UNPACKED" ] || rm -rf "$STAGE.tmp"
+            die "untested package; set AM_ALLOW_UNTESTED_MSIX=1 to try it anyway (the shims and hard-coded interface IDs may not match)"
+        fi
+        echo "warning: AM_ALLOW_UNTESTED_MSIX=1: continuing with an untested package" >&2
+        ACCEPT="an untested package (AM_ALLOW_UNTESTED_MSIX=1)"
+    fi
+fi
+echo "package accepted: $ACCEPT" >&2
+if [ -n "$UNPACKED" ]; then
     rm -rf "$STAGE"
     mv "$STAGE.tmp" "$STAGE"
     printf '%s\n' "$PKG_SUM" > "$STAGE.complete"
@@ -218,9 +246,14 @@ WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\DllOverrides' /v winebth.sys /d 
 WINEDEBUG=-all wine reg delete 'HKLM\System\CurrentControlSet\Enum\WINEBTH' /f >/dev/null 2>&1 9>&- || true
 
 # ---- the app ----
+# the app folder is rebuilt from the stage with decoded file names (tools/installapp.py), so
+# nothing of an older package stays; amd.exe and lab.exe come back with the next bin/amd
 say "installing the app into $APPDIR"
-mkdir -p "$APPDIR"
-cp -a "$STAGE/." "$APPDIR/"
+rm -rf "$APPDIR.new" "$APPDIR.old"
+"$AM_PYTHON" -I "$ROOT/tools/installapp.py" "$STAGE" "$APPDIR.new"
+[ ! -d "$APPDIR" ] || mv "$APPDIR" "$APPDIR.old"
+mv "$APPDIR.new" "$APPDIR"
+rm -rf "$APPDIR.old"
 # ampkg.dll first in the agent's imports (fake MSIX package identity + missing ntdll APIs)
 "$AM_PYTHON" -I "$ROOT/tools/addimport.py" "$STAGE/AMPLibraryAgent.exe" "$APPDIR/AMPLibraryAgent.exe" ampkg.dll ampkg_init
 

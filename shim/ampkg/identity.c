@@ -8,13 +8,18 @@ WINE_DEFAULT_DEBUG_CHANNEL(ampkg);
 #define PKG_NAME       L"AppleInc.AppleMusicWin"
 #define PKG_PUBLISHER  L"CN=5BD5593D-A41B-4F89-884E-B4F3E0FBAA75"
 #define PKG_PUBID      L"nzyj5cx40ttqa"
-#define PKG_VERSION_W  L"1.1792.39942.0"
-#define PKG_FULLNAME   PKG_NAME L"_" PKG_VERSION_W L"_x64__" PKG_PUBID
 #define PKG_FAMILY     PKG_NAME L"_" PKG_PUBID
-#define PKG_VER_MAJOR  1
-#define PKG_VER_MINOR  1792
-#define PKG_VER_BUILD  39942
-#define PKG_VER_REV    0
+
+/* the version comes from <pkg_path>\AppxManifest.xml at start-up (identity_init); these are the
+ * tested build's, used when the file is missing or unreadable */
+#define PKG_FALLBACK_VERSION  L"1.1792.39942.0"
+static UINT16 pkg_ver[4] = { 1, 1792, 39942, 0 };
+static WCHAR pkg_full[128] = PKG_NAME L"_" PKG_FALLBACK_VERSION L"_x64__" PKG_PUBID;
+#define PKG_FULLNAME   pkg_full
+#define PKG_VER_MAJOR  pkg_ver[0]
+#define PKG_VER_MINOR  pkg_ver[1]
+#define PKG_VER_BUILD  pkg_ver[2]
+#define PKG_VER_REV    pkg_ver[3]
 
 #ifndef APPMODEL_ERROR_NO_PACKAGE
 #define APPMODEL_ERROR_NO_PACKAGE 15700
@@ -309,12 +314,67 @@ static HRESULT WINAPI my_GetSystemMetadataPathForPackage(const WCHAR *full, WCHA
 }
 
 
+/* Version="a.b.c.d" of the <Identity> element in the package's AppxManifest.xml (a plain string
+ * scan, no XML parser); keeps the compiled-in version when it cannot be read */
+static void read_manifest_version(void)
+{
+    static const char tag[] = "<Identity ", attr[] = " Version=\"";
+    WCHAR file[MAX_PATH + 20];
+    char buf[8192], *p, *end;
+    UINT32 v[4] = { 0 };
+    DWORD n = 0;
+    HANDLE h;
+    int i;
+
+    wcscpy(file, pkg_path);
+    wcscat(file, L"\\AppxManifest.xml");
+    h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        WARN("%s: not readable, package version stays %s\n", debugstr_w(file), debugstr_w(PKG_FALLBACK_VERSION));
+        return;
+    }
+    if (!ReadFile(h, buf, sizeof(buf) - 1, &n, NULL)) n = 0;
+    CloseHandle(h);
+    buf[n] = 0;
+    for (p = buf; p < buf + n; p++) if (*p == '\r' || *p == '\n' || *p == '\t') *p = ' ';
+    if (!(p = strstr(buf, tag)) || !(end = strchr(p, '>'))) goto bad;
+    *end = 0;
+    if (!(p = strstr(p, attr))) goto bad;
+    p += sizeof(attr) - 1;
+    for (i = 0; i < 4; i++)
+    {
+        char *e;
+        unsigned long x = strtoul(p, &e, 10);
+        if (e == p || x > 0xffff || (i < 3 ? *e != '.' : *e != '"')) goto bad;
+        v[i] = x;
+        p = e + 1;
+    }
+    for (i = 0; i < 4; i++) pkg_ver[i] = v[i];
+    wcscpy(pkg_full, PKG_NAME L"_");
+    for (i = 0; i < 4; i++)
+    {
+        WCHAR num[8], *q = num + 7;
+        UINT32 x = v[i];
+        *q = 0;
+        do *--q = '0' + x % 10; while ((x /= 10));
+        wcscat(pkg_full, q);
+        if (i < 3) wcscat(pkg_full, L".");
+    }
+    wcscat(pkg_full, L"_x64__" PKG_PUBID);
+    TRACE("package %s\n", debugstr_w(pkg_full));
+    return;
+bad:
+    WARN("%s: no usable Identity Version, package version stays %s\n", debugstr_w(file), debugstr_w(PKG_FALLBACK_VERSION));
+}
+
 void identity_init(void)
 {
     WCHAR exe[MAX_PATH], *p;
     GetModuleFileNameW(NULL, exe, ARRAY_SIZE(exe));
     wcscpy(pkg_path, exe);
     if ((p = wcsrchr(pkg_path, '\\'))) *p = 0;
+    read_manifest_version();
     p = wcsrchr(exe, '\\'); p = p ? p + 1 : exe;
     if (!wcsicmp(p, L"AMPLibraryAgent.exe")) wcscpy(app_id, L"LibraryServer");
     else if (!wcsicmp(p, L"SharedHelper.exe")) wcscpy(app_id, L"SharedHelper");
