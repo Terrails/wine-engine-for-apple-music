@@ -42,9 +42,12 @@ static int find_actions(void *cpage, void *page, int loading, const WCHAR *song,
     return *whole != NULL;
 }
 
+#define LEASE_WAIT_MS 3000   /* at most, before a jump */
+
 /* run the album's action, then jump to the song once it is in the queue; falls back to the
- * song's own action */
-static HRESULT play_in_album(IInspectable *whole, IInspectable *track, const WCHAR *song, const char **how)
+ * song's own action. *item: the song's queue item (0 when it was played alone) */
+static HRESULT play_in_album(IInspectable *whole, IInspectable *track, const WCHAR *song, const char **how,
+                             UINT64 *item)
 {
     UINT64 before = queue_max_id(), id = 0;
     INT32 kind = 0;
@@ -68,6 +71,7 @@ static HRESULT play_in_album(IInspectable *whole, IInspectable *track, const WCH
          * that is loading stalls the player (stays stopped at 0 ms) */
         *how = "album (the song is its first track)";
         LOG("play: the song is the album's current item after %lu ms, no jump", GetTickCount() - t0);
+        *item = id;
         return S_OK;
     }
     *how = "album, jumped to the song";
@@ -77,7 +81,22 @@ static HRESULT play_in_album(IInspectable *whole, IInspectable *track, const WCH
         LOG("play: before the jump the player is on '%s' playing=%d at %I64d ms", ws(st.title), st.playing, st.position_ms);
         player_status_free(&st);
     }
+    /* a jump while the first item's FairPlay lease request is still in flight (AAC, fresh start) gets
+     * adamID 0 and no lease; the player then fails that item and goes on to the next one. The first
+     * item has its lease once it plays off 0 ms (about 0.4 s). */
+    {
+        DWORD t1 = GetTickCount(); INT64 pos = 0;
+        while (GetTickCount() - t1 < LEASE_WAIT_MS && !oslog_agent_lost)
+        {
+            struct player_status st;
+            player_status(&st); pos = st.position_ms; player_status_free(&st);
+            if (pos > 0) break;
+            pump(20);
+        }
+        LOG("play: the current item is at %I64d ms after waiting %lu ms for its lease", pos, GetTickCount() - t1);
+    }
     hr = queue_play_item(id);
+    if (SUCCEEDED(hr)) *item = id;
     LOG("play: queue item %I64u is the song, jump after %lu ms -> %08lx", id, GetTickCount() - t0, hr);
     return hr;
 }
@@ -144,7 +163,7 @@ void play_catalog(const struct play_request *req, struct play_result *res)
     if (!load_album_page(req, play_ready, &p, res, "play")) { res->ms = GetTickCount() - t0; return; }
     if (!song[0]) res->hr = dispatch_action(p.whole);
     else if (req->single || !p.whole) { res->hr = dispatch_action(p.track); res->how = "song alone"; }
-    else res->hr = play_in_album(p.whole, p.track, song, &res->how);
+    else res->hr = play_in_album(p.whole, p.track, song, &res->how, &res->queue_item_id);
     res->ms = GetTickCount() - t0;
     LOG("play dispatched (%s) -> %08lx at %lu ms", res->how, res->hr, res->ms);
     if (p.track) IInspectable_Release(p.track);

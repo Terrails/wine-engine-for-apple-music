@@ -51,6 +51,9 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - Player commands (`/pause`, `/seek`, `/volume`, ...) answer once the app has run them, so that commands
   sent close together keep their order.
 - `/next` waits until the next item plays, and pauses and plays it when the agent leaves it at 0 ms.
+- `/play` of a song inside an album waits for the album's first track to start (its FairPlay lease;
+  about 0.4 s, 0.9 s at hi-res, on a fresh start) before jumping to the song: an earlier jump made the
+  AAC player skip to the following track. With `next=`, the pause waits for the song's own queue item.
 - `/autoplay` on a service that has played nothing yet answers 202 `"pending":true`: the app keeps
   the old setting until something plays, then takes the new one (the service sets it again if not).
 - `/play` and `/next` take `next=<id>&nextAlbum=<id>`: that song is queued behind the new item, so the

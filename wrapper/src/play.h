@@ -20,7 +20,7 @@ struct play_result
     int page_error;            /* the page reported an error */
     DWORD ms;                  /* time until playback was requested */
     const char *how;           /* which way it was started (log/diagnostics) */
-    UINT64 queue_item_id;      /* enqueue: the new queue item (0 if it did not show up) */
+    UINT64 queue_item_id;      /* enqueue: the new queue item (0 if it did not show up); play: the song's item (0: alone) */
     INT32 kind;                /* enqueue: its section kind */
 };
 

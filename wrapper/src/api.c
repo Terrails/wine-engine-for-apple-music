@@ -161,6 +161,13 @@ static UINT64 wait_new_item(UINT64 before, DWORD t0)
     return id && id != before ? id : 0;
 }
 
+/* 1 once `id` is the current item, 0 if that takes START_SWITCH_MS (from t0) */
+static int wait_item(UINT64 id, DWORD t0)
+{
+    while (current_item(NULL) != id && GetTickCount() - t0 < START_SWITCH_MS) pump(20);
+    return current_item(NULL) == id;
+}
+
 /* next=<song>&nextAlbum=<album> of /play and /next: 0 none, 1 both numeric, -1 malformed */
 static int next_params(struct sreq *r, char *next, char *album)
 {
@@ -266,7 +273,10 @@ static void api_play(struct sreq *r)
     if (with_next && res.found && SUCCEEDED(res.hr))
     {
         DWORD t0 = GetTickCount();
-        if (wait_new_item(before, t0))
+        /* wait for the song's own queue item when the album was jumped into: right after the jump
+         * the album's first track is still current, and a Pause sent then races the jump (the song
+         * then starts by itself and the agent never re-decides the crossfade) */
+        if (res.queue_item_id ? wait_item(res.queue_item_id, t0) : wait_new_item(before, t0))
         {
             player_cmd(player, 13);                                     /* Pause */
             queued = queue_next_and_start(player, cc, next, next_album, nid, &o);

@@ -109,7 +109,7 @@ trap 'exit 130' INT TERM
 stream() {
     [ $ATTACH = yes ] && return 0
     { pactl -f json list sink-inputs; echo '#'; pactl -f json list sinks; } 2>/dev/null | python3 -I -c 'import json,sys
-a, b = sys.stdin.read().split("\n#\n")
+a, b = sys.stdin.read().split("#\n", 1)
 try:
     s = [x for x in json.loads(a) if x["properties"].get("application.name") == "Apple Music"]
     names = {x["index"]: x["name"] for x in json.loads(b)}
@@ -121,7 +121,7 @@ except Exception:
 # itself clicks); "n/a" with --attach
 level() {
     [ $ATTACH = yes ] && { echo n/a; return; }
-    timeout 2 parec -d "${1:-$SINK}.monitor" --format=float32le --rate=48000 --channels=2 2>/dev/null |
+    timeout 2 parec -d "${1:-$SINK}.monitor" --format=float32le --rate=48000 --channels=2 --latency-msec=50 2>/dev/null |
         python3 -I -c 'import sys, array
 d = sys.stdin.buffer.read(); a = array.array("f"); a.frombytes(d[: len(d) // 4 * 4])
 print("%.4f" % max((abs(x) for x in a), default=0.0))'
