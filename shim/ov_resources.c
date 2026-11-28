@@ -10,10 +10,53 @@ static const GUID IID_MRT_IResourceManager = {0xac2291ef, 0x81be, 0x5c99, {0xa0,
 static const GUID IID_MRT_IResourceManagerFactory = {0xd6acf18f, 0x458a, 0x535b, {0xa5, 0xc4, 0xac, 0x2d, 0xc4, 0xe4, 0x90, 0x99}};
 #define ERROR_MRM_NAMED_RESOURCE_NOT_FOUND_HR ((HRESULT)0x80073b1f)
 
+static const GUID IID_MRT_IResourceContext = {0x96fb48dc, 0xf77d, 0x55ff, {0xaf, 0x12, 0x34, 0x86, 0x1e, 0x3d, 0x49, 0x39}};
+
 static IUnknown *mrt_map;     /* Microsoft.Windows.ApplicationModel.Resources.IResourceMap */
+static IUnknown *mrt_ctx;     /* IResourceContext with the user's Language qualifier; NULL = MRT default (English) */
 static INIT_ONCE mrt_once = INIT_ONCE_STATIC_INIT;
 
 #define VCALL(obj, slot, type) ((type)((void **)*(void ***)(obj))[slot])
+
+/* The default context resolves to English whatever the Wine locale is. Build one whose "Language"
+ * qualifier is the user's locale (e.g. "de-DE;en-US", as in user_languages_vector), en-US last. */
+static void mrt_make_context(IUnknown *mgr)
+{
+    WCHAR lang[2 * LOCALE_NAME_MAX_LENGTH + 8];
+    IUnknown *ctx = NULL, *quals = NULL;
+    HSTRING hk, hv;
+    boolean replaced = FALSE;
+    HRESULT hr;
+
+    if (!GetUserDefaultLocaleName(lang, LOCALE_NAME_MAX_LENGTH) || !*lang) wcscpy(lang, L"en-US");
+    if (wcscmp(lang, L"en-US")) wcscat(lang, L";en-US");
+    /* IResourceManager::CreateResourceContext (slot 7) */
+    hr = VCALL(mgr, 7, HRESULT (WINAPI *)(IUnknown *, IUnknown **))(mgr, &ctx);
+    if (SUCCEEDED(hr) && ctx)
+    {
+        IUnknown *ictx = NULL;
+        if (SUCCEEDED(IUnknown_QueryInterface(ctx, &IID_MRT_IResourceContext, (void **)&ictx)))
+        {
+            /* IResourceContext::get_QualifierValues (slot 6): IMap<HSTRING,HSTRING> */
+            hr = VCALL(ictx, 6, HRESULT (WINAPI *)(IUnknown *, IUnknown **))(ictx, &quals);
+            if (SUCCEEDED(hr) && quals)
+            {
+                hstring_from_w(L"Language", &hk);
+                hstring_from_w(lang, &hv);
+                /* IMap::Insert (slot 10) */
+                hr = VCALL(quals, 10, HRESULT (WINAPI *)(IUnknown *, HSTRING, HSTRING, boolean *))(quals, hk, hv, &replaced);
+                WindowsDeleteString(hk);
+                WindowsDeleteString(hv);
+                IUnknown_Release(quals);
+                if (SUCCEEDED(hr)) { mrt_ctx = ctx; ctx = NULL; }
+            }
+            IUnknown_Release(ictx);
+        }
+        else hr = E_NOINTERFACE;
+    }
+    TRACE("MRT context Language=%s hr %#lx ctx %p\n", debugstr_w(lang), hr, mrt_ctx);
+    if (ctx) IUnknown_Release(ctx);
+}
 
 static BOOL CALLBACK mrt_init(INIT_ONCE *once, void *param, void **ctx)
 {
@@ -55,6 +98,7 @@ static BOOL CALLBACK mrt_init(INIT_ONCE *once, void *param, void **ctx)
     /* IResourceManager::get_MainResourceMap (slot 6) */
     if (SUCCEEDED(hr)) hr = VCALL(mgr, 6, HRESULT (WINAPI *)(IUnknown *, IUnknown **))(mgr, &mrt_map);
     TRACE("MRT main map %p hr %#lx\n", mrt_map, hr);
+    if (mrt_map) mrt_make_context(mgr);
     if (mgr) IUnknown_Release(mgr);
     if (inst) IInspectable_Release(inst);
     if (factory) IActivationFactory_Release(factory);
@@ -99,8 +143,10 @@ static HRESULT mrt_lookup(const WCHAR *name, HSTRING *value)
     InitOnceExecuteOnce(&mrt_once, mrt_init, NULL, NULL);
     if (!mrt_map) return E_NOTIMPL;
     hstring_from_w(name, &hname);
-    /* IResourceMap::TryGetValue (slot 13) */
-    hr = VCALL(mrt_map, 13, HRESULT (WINAPI *)(IUnknown *, HSTRING, IUnknown **))(mrt_map, hname, &cand);
+    if (mrt_ctx) /* IResourceMap::TryGetValue(name, context) (slot 14) */
+        hr = VCALL(mrt_map, 14, HRESULT (WINAPI *)(IUnknown *, HSTRING, IUnknown *, IUnknown **))(mrt_map, hname, mrt_ctx, &cand);
+    else /* IResourceMap::TryGetValue (slot 13) */
+        hr = VCALL(mrt_map, 13, HRESULT (WINAPI *)(IUnknown *, HSTRING, IUnknown **))(mrt_map, hname, &cand);
     WindowsDeleteString(hname);
     if (SUCCEEDED(hr) && cand)
     {
