@@ -99,15 +99,13 @@ underflow and write-gap lines in `amd.log` around that time (logged by default, 
 monitor), or run `dev/gapmon.py`, which logs dropouts with the track position
 ([docs/troubleshooting.md](docs/troubleshooting.md)); please report them.
 
-### The status reports no format for the first seconds of a track
+### Some tracks start on a lower rendition
 
-During the first seconds of every track (1-4 s seen) the app reports a sample rate of 0. The status
-then shows `format` `unknown` with `sampleRate` and `bitDepth` `""` (before, it showed the `other`
-the app reports meanwhile, which looked like AAC). `bitDepth` is often empty for 16-bit and 24/48
-lossless. How long `unknown` lasts per format, and that AAC tracks report a sample rate at all, are
-not measured yet. Playback is not affected.
-
-**Workaround:** read the format a few seconds into the track.
+With `lossless` or `hires`, some tracks start on a lower rendition (the status shows `other`) and
+change to lossless about 3 s in, without a gap; that is the app's own player (measured 2026-11-30).
+Before the first sound the status shows `format` `unknown` for under a second. With `aac` the app
+never reports a sample rate, so `unknown` lasts the first 3 s. `bitDepth` is often empty. Playback
+is not affected. Details: [docs/api.md](docs/api.md) "`quality` vs `format`".
 
 ## Engine
 

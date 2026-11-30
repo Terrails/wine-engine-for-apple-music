@@ -269,12 +269,14 @@ Search API returns for the same ID. Artwork is not in the status (the app has on
 `lookup?id=<songId>`.
 
 **`quality` vs `format`.** `quality` is what you asked for; `format` is what the engine is
-playing. For the first seconds of a track (1-4 s seen) the app reports a sample rate of 0; the
-status then shows `format: "unknown"` with `sampleRate` and `bitDepth` `""` instead of the
-`other` (AAC) the app reports meanwhile. Only the first 3 s of a track are `unknown`: an AAC track
-that replaces a playing one (the same stream is reused) can go without a rate for good, and then
-reads `other` with `sampleRate` `""` after 3 s. A track that is not available in the requested quality
-stays on a lower format.
+playing. Until the app reports a sample rate the status shows `format: "unknown"` with `sampleRate`
+and `bitDepth` `""`. Measured (2026-11-30, 100 ms polls): with `lossless` and `hires` that is the first
+0.4-0.8 s, before any audio, and the format shows as the stream opens. Some tracks then really start on
+a lower rendition (reported `other` with `44.1`) and change to lossless about 3 s in, in the same
+stream (the app's CoreMedia player, HLS); others are lossless or hi-res from the first note. With `aac`
+the app never reports a rate: only the first 3 s of a track are `unknown`, then `other` with
+`sampleRate` `""`. `bitDepth` is often `""` (seen for 24-bit and hi-res tracks; `16` for some 16-bit
+ones). A track that is not available in the requested quality stays on a lower format.
 
 **Agent watchdog.** AMP.Services arms a 5 s timer around every call to the agent. If it fires,
 `agentHung` becomes true and `agentPhase` names the call; when the call returns, `agentHung`
