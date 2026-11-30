@@ -328,7 +328,8 @@ current one plays and then follows `nowPlaying` instead of sending `/play`.
   closes the track's audio stream and opens a new one: measured 0.16-0.9 s of digital silence, what
   the songs themselves have included.
 - **Crossfade** happens only with the `aac` quality, when the next item is a catalogue item (not
-  autoplay; by the agent's code also not the next track of the same album) that was queued **before
+  autoplay; the next track of the same album is crossfaded, measured; the current song must not have a
+  Dolby Atmos version unless `atmos` is `off`) that was queued **before
   the current track started**: the agent decides then, and an `/enqueue` during the track comes too late
   for that track's end. Measured, one transition each: the next track started (`songId` switched) 6 s
   before the other's end with 8 s set and 8 s before with 12 s, in one stream and without a
