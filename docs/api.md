@@ -112,7 +112,8 @@ Details:
   Without it, a skip into an item with nothing queued behind it cannot crossfade at that item's
   end (measured: switched 0.6 s before the end with B queued right after the skip, 8.4 s with `next=`).
 - **`/seek`**: `ms` is the position in milliseconds from the start of the track. A missing
-  value seeks to 0.
+  value seeks to 0. While a track that was just started is still at 0 ms, the seek waits until it
+  plays (1.5 s at most): the app answers a seek before that and drops it.
 - `/resume`, `/pause`, `/stop`, `/previous`, `/seek` and `/volume` answer once the app has run the
   command (`/next`: see above), after 0.5 s at the latest (measured 6-113 ms), so commands sent one after the other keep their order.
 - **`/volume`**: `v` is clamped to 0..1. A missing value sets 0.
