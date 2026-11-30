@@ -14,6 +14,13 @@ const char *quality_get(void);
 /* set it from one of those names; returns E_INVALIDARG for anything else */
 HRESULT quality_set(const char *name);
 
+/* Dolby Atmos setting (IPlaybackSettings DolbyAtmosSetting): "auto", "on", "off" (or "unknown").
+ * With auto or on, songs that have an Atmos version play on the app's CoreMedia player, which never
+ * crossfades, also at quality aac */
+const char *atmos_get(void);
+/* set it from one of those names; returns E_INVALIDARG for anything else */
+HRESULT atmos_set(const char *name);
+
 /* crossfade setting (IPlaybackSettings CrossfadeSongs / CrossfadeValue, in seconds) */
 void crossfade_get(int *on, int *seconds);
 /* set it; seconds 0 keeps the length */

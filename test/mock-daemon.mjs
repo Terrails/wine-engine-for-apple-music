@@ -23,7 +23,7 @@ const PORT = +process.argv[2] || 7699;
 const SPEED = +process.env.MOCK_SPEED || 1;
 const STOREFRONT = process.env.AM_STOREFRONT || 'us';
 let hung = null;   // POST /mock/hang?call=<phase> (empty: recovered): the agent watchdog's state
-let quality = 'lossless', vol = process.env.MOCK_VOLUME ? Math.min(1, Math.max(0, +process.env.MOCK_VOLUME || 0)) : 0.05, cur = null, playing = false, paused = false, pos = 0, at = 0;
+let quality = 'lossless', atmos = 'auto', vol = process.env.MOCK_VOLUME ? Math.min(1, Math.max(0, +process.env.MOCK_VOLUME || 0)) : 0.05, cur = null, playing = false, paused = false, pos = 0, at = 0;
 let seamless = !process.env.MOCK_NO_SEAMLESS;
 let autoplay = !!process.env.MOCK_AUTOPLAY, crossfade = { on: false, seconds: 6 };
 let upNext = [], auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
@@ -66,7 +66,7 @@ async function handle(req, res) {
   if (u.pathname === '/status') {
     tick();
     const known = (now() - startedAt) * SPEED >= FORMAT_UNKNOWN_MS;
-    const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality,
+    const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality, atmos,
       nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date,
         format: known ? 'lossless' : 'unknown', sampleRate: known ? '44.1' : '', bitDepth: known ? '16' : '', positionMs: Math.round(shown()), durationMs: cur.dur } : null,
       agentHung: !!hung, agentPhase: hung };
@@ -155,6 +155,10 @@ async function handle(req, res) {
     case '/seek': pos = +q.ms || 0; at = now(); break;
     case '/volume': vol = Math.min(1, Math.max(0, +q.v || 0)); break;   // clamped; missing: 0, as the service does
     case "/quality": quality = q.q; break;
+    case "/atmos":
+      if (!['auto', 'on', 'off'].includes(q.mode)) return send(400, { ok: false, error: 'need mode=auto|on|off' });
+      atmos = q.mode;
+      return send(200, { ok: true, hresult: '00000000', atmos });
     case '/mock/hang': hung = q.call || null; break;
     case '/mock/seamless': seamless = q.on !== '0'; if (!seamless) upNext = []; break;
     case '/mock/enqueue-delay': enqueueDelay = Math.max(0, +q.ms || 0); break;

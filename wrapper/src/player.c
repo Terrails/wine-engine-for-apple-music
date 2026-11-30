@@ -71,6 +71,24 @@ HRESULT crossfade_set(int on, int seconds)
     return hr;
 }
 
+/* PSDolbyAtmosSetting: 0 unknown, 1 automatic, 2 always on, 3 off */
+static const char *const atmos_names[] = { "unknown", "auto", "on", "off" };
+
+const char *atmos_get(void)
+{
+    void *ps = get_playback_settings(); INT32 v = 0;
+    if (ps) CALL1(ps, 31, &v);                      /* DolbyAtmosSetting */
+    return v >= 0 && v < (INT32)ARRAY_SIZE(atmos_names) ? atmos_names[v] : "unknown";
+}
+
+HRESULT atmos_set(const char *name)
+{
+    void *ps = get_playback_settings(); INT32 want = 0;
+    for (int i = 1; i < (int)ARRAY_SIZE(atmos_names); i++) if (!strcmp(name, atmos_names[i])) want = i;
+    if (!ps || !want) return E_INVALIDARG;
+    return ((HRESULT (WINAPI *)(void *, INT32))VT(ps)[32])(ps, want);                   /* put_DolbyAtmosSetting */
+}
+
 static double saved_volume = -2;   /* -2: not read yet */
 
 double volume_saved(void)

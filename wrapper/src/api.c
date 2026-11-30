@@ -35,9 +35,9 @@ static void api_status(struct sreq *r)
     /* PlayerState's Volume can be stale while nothing plays: report the last one /volume set */
     if (!st.playing && volume_saved() >= 0) st.volume = volume_saved();
     json_init(&j, r->body, sizeof(r->body));
-    json_raw(&j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"nowPlaying\":",
+    json_raw(&j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"atmos\":\"%s\",\"nowPlaying\":",
              st.ready && !api_quit_requested ? "true" : "false", account_signed_in() ? "true" : "false", st.playing ? "true" : "false",
-             st.paused ? "true" : "false", st.volume, quality_get());
+             st.paused ? "true" : "false", st.volume, quality_get(), atmos_get());
     if (st.has_item)
     {
         json_raw(&j, "{\"title\":"); json_str(&j, ws(st.title));
@@ -96,6 +96,19 @@ static void api_quality(struct sreq *r)
     LOG("API quality '%s' -> %08lx, now %s", q, hr, quality_get());
     r->status = SUCCEEDED(hr) ? 200 : 500;
     snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"quality\":\"%s\"}", SUCCEEDED(hr) ? "true" : "false", hr, quality_get());
+}
+
+/* POST /atmos?mode=auto|on|off */
+static void api_atmos(struct sreq *r)
+{
+    char m[16]; HRESULT hr;
+    srv_param(r, "mode", m, sizeof(m));
+    hr = atmos_set(m);
+    if (hr == E_INVALIDARG) { reply(r, 400, "{\"ok\":false,\"error\":\"need mode=auto|on|off\"}"); return; }
+    pump(100);
+    LOG("API atmos '%s' -> %08lx, now %s", m, hr, atmos_get());
+    r->status = SUCCEEDED(hr) ? 200 : 500;
+    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"atmos\":\"%s\"}", SUCCEEDED(hr) ? "true" : "false", hr, atmos_get());
 }
 
 static void api_command(struct sreq *r, HRESULT hr, void *act);
@@ -161,10 +174,22 @@ static UINT64 wait_new_item(UINT64 before, DWORD t0)
     return id && id != before ? id : 0;
 }
 
-/* 1 once `id` is the current item, 0 if that takes START_SWITCH_MS (from t0) */
+/* 1 once `id` is the current item, 0 if that takes START_SWITCH_MS (from t0); then up to
+ * START_SWITCH_MS more until it plays off 0 ms: a Pause before that releases the FairPlay lease
+ * of an item that has not got its own yet, and the restarted item asks with adamID 0, gets
+ * none, and the player goes on to the next item (seen once with a fresh engine, AAC) */
 static int wait_item(UINT64 id, DWORD t0)
 {
+    struct player_status st; DWORD t1; INT64 pos = 0;
     while (current_item(NULL) != id && GetTickCount() - t0 < START_SWITCH_MS) pump(20);
+    if (current_item(NULL) != id) return 0;
+    for (t1 = GetTickCount(); GetTickCount() - t1 < START_SWITCH_MS; pump(20))
+    {
+        UINT64 cur;
+        player_status(&st); cur = st.has_item ? st.queue_item_id : 0; pos = st.position_ms; player_status_free(&st);
+        if (cur != id || pos > 0) break;
+    }
+    LOG("API play: the song's item %I64u at %I64d ms after %lu ms", id, pos, GetTickCount() - t1);
     return current_item(NULL) == id;
 }
 
@@ -528,6 +553,7 @@ void api_handle(struct sreq *r)
     if (!strcmp(r->path, "/next")) api_next(r, player);
     else if (!strcmp(r->path, "/play")) api_play(r);
     else if (!strcmp(r->path, "/quality")) api_quality(r);
+    else if (!strcmp(r->path, "/atmos")) api_atmos(r);
     else if (!strcmp(r->path, "/crossfade")) api_crossfade(r);
     else if (!strcmp(r->path, "/autoplay")) api_autoplay(r);
     else if (!strcmp(r->path, "/enqueue")) api_enqueue(r);

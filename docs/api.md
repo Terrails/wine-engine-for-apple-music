@@ -64,6 +64,7 @@ main process) and never hand the token to the page.
 | `POST /seek` | `ms=<position>` | same |
 | `POST /volume` | `v=<0..1>` | same |
 | `POST /quality` | `q=aac\|lossless\|hires` | `{"ok":true,"hresult":"00000000","quality":"lossless"}` |
+| `POST /atmos` | `mode=auto\|on\|off` | `{"ok":true,"hresult":"00000000","atmos":"off"}` |
 | `POST /crossfade` | `on=0\|1` (required), `s=<seconds 1..12>` | `{"ok":true,"hresult":"00000000","crossfade":{"on":true,"seconds":6}}` |
 | `POST /enqueue` | `song=<id>`, `album=<id>` (both required), `storefront=<cc>`, `at=next\|end` | `{"ok":true,"hresult":"00000000","queueItemId":"3099","loadMs":1163}` |
 | `POST /dequeue` | `id=<queueItemId>` | `{"ok":true,"hresult":"00000000","removed":1}` |
@@ -118,6 +119,11 @@ Details:
 - **`/quality`**: the streaming quality setting. It applies to tracks started afterwards and
   survives restarts (the agent keeps it in its own preferences). `quality` in the response is
   the value read back.
+- **`/atmos`**: the app's Dolby Atmos setting (`IPlaybackSettings` DolbyAtmosSetting: `auto` =
+  Automatic, `on` = Always On, `off`). It survives restarts like the quality. With `auto` (the app's
+  default) or `on`, a song that has an Atmos version plays on the app's CoreMedia player even at
+  `aac`, and that player never crossfades: no crossfade out of such songs. With `off` they play on
+  the AAC player and crossfade (measured: three such songs, 8 s early with 12 s set).
 - **`/crossfade`**: the app's crossfade setting (`IPlaybackSettings` CrossfadeSongs and
   CrossfadeValue; the value is in seconds, the app's default is 6). `s` is optional and keeps
   the current length when missing. The response reads the setting back. It survives restarts
@@ -169,6 +175,7 @@ Details:
 | 400 | `{"error":"request head too large"}` | the request line and headers are longer than 4 KB |
 | 400 | `{"ok":false,"error":"need album=<id> (and song=<id> for a single song), numeric"}` | `/play` without a numeric `album`, or a non-numeric `song`, or before the main page has loaded |
 | 400 | `{"ok":false,"error":"need q=aac\|lossless\|hires"}` | `/quality` with another value, or before the playback settings exist |
+| 400 | `{"ok":false,"error":"need mode=auto\|on\|off"}` | `/atmos` with another value, or before the playback settings exist |
 | 400 | `{"ok":false,"error":"need on=0\|1 and optionally s=<seconds 1..12>"}` | `/crossfade` with another value, or before the playback settings exist |
 | 400 | `{"ok":false,"error":"need song=<id>&album=<id>, numeric"}` | `/enqueue` without both IDs, or before the main page has loaded |
 | 400 | `{"ok":false,"error":"at must be next or end"}` | `/enqueue` with another `at` |
@@ -196,6 +203,7 @@ Details:
   "paused": false,
   "volume": 0.800,
   "quality": "lossless",
+  "atmos": "auto",
   "nowPlaying": {
     "title": "Song title",
     "songId": "1234567890",
@@ -231,6 +239,7 @@ Details:
 | `volume` | number 0..1 | the engine's volume. While nothing plays: the last value `/volume` set (the engine's own reading can be stale then). The service keeps that value across restarts (`LastVolume` in the prefix's registry), sets it again at start and when a track plays at another level, and reports it from the first status on; only in a prefix where `/volume` was never sent is it the engine's reading |
 | `quality` | string | the **setting**: `aac`, `lossless`, `hires`, or `unknown` before the settings exist |
 | `nowPlaying` | object or `null` | the current item; `null` when nothing is loaded, while the item is a placeholder, or while it has no title yet (the first moments of loading) |
+| `atmos` | string | the Dolby Atmos **setting**: `auto`, `on`, `off`, or `unknown` before the settings exist |
 | `crossfade` | object | the crossfade **setting**: `on` (boolean), `seconds` (integer); `{"on":false,"seconds":0}` before the settings exist |
 | `autoplay` | boolean | the engine's autoplay is on (`PlayQueue.AutoPlayActive`) |
 | `upNext` | array | the next items after the current one in play order, at most 5: `songId` (catalogue ID, `""` for an item the engine is still resolving), `queueItemId`, `section` (`next-added`: Play Next and Add to Queue items, `next`: the rest of the album, `autoplay`). `[]` when nothing is playing or nothing follows |
@@ -328,7 +337,8 @@ current one plays and then follows `nowPlaying` instead of sending `/play`.
   transition each, by the last reported position); one added while the current track played switched
   about 1 s before the end. With `lossless`
   (measured) and `hires` (same player) the engine does not crossfade
-  (its CoreMedia player never reads the setting).
+  (its CoreMedia player never reads the setting). Songs with a Dolby Atmos version also play on that
+  player at `aac` unless `atmos` is `off`, so they are not crossfaded out of either.
 
 ## Concurrency
 
@@ -404,7 +414,7 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   is still starting.
 - `POST /mock/restart?ms=<n>` acts as a service restart: the queue and the current item are gone (a
   `/play` still starting is dropped), the agent-hang state is cleared, and the mock is not ready for
-  `n` ms (default `MOCK_READY_AFTER_MS`, else 5000). Settings (quality, crossfade, autoplay) and the
+  `n` ms (default `MOCK_READY_AFTER_MS`, else 5000). Settings (quality, atmos, crossfade, autoplay) and the
   volume are kept. Queue item IDs go on counting from where they were, so the mock never hands out
   an ID the old process used (a restarted service may).
 - `POST /mock/hang?call=<phase>` makes `/status` report `agentHung: true` with that

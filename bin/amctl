@@ -8,7 +8,7 @@
 #        amctl play-single <songId> <albumId> [storefront]   |   amctl play-album <albumId> [storefront]
 #        amctl seek <ms>   |   amctl volume <0..1>   |   amctl quality aac|lossless|hires
 #        amctl enqueue <songId> <albumId> [storefront [next|end]]   |   amctl dequeue [queueItemId]
-#        amctl crossfade on|off [seconds 1..12]   |   amctl autoplay on|off
+#        amctl crossfade on|off [seconds 1..12]   |   amctl autoplay on|off   |   amctl atmos auto|on|off
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 . "$ROOT/bin/amd-env.sh"
 PORT=${AM_PORT:-7654}
@@ -50,6 +50,7 @@ case "$1" in
     play-album) call POST "/play?album=$2${3:+&storefront=$3}" ;;
     seek) call POST "/seek?ms=$2" ;;
     quality) call POST "/quality?q=$2" ;;
+    atmos) call POST "/atmos?mode=$2" ;;
     volume) call POST "/volume?v=$2" ;;
     enqueue) call POST "/enqueue?song=$2&album=$3${4:+&storefront=$4}${5:+&at=$5}" ;;
     dequeue) call POST "/dequeue${2:+?id=$2}" ;;
