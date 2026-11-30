@@ -47,10 +47,14 @@ has not been checked on the real engine yet.
 
 The main cause is fixed: the app's `JavaScriptCoreV8.dll` queues released values and deletes one chunk
 of 1500 per garbage collection, far fewer than a page queues; the service makes it catch up
-(`wrapper/src/jsvalues.c`). What is left is about 1.7 MB per page after the first 20 or so (695 MB at 20
-enqueues, 923 MB at 160, no failures, `/enqueue` not slower; before, about 14.5 MB per page, with 404s
-from about the 98th). The rest is not traced. One contributor is Wine's heap: a group of 31 small
-blocks that was full is reused only once all 31 are free.
+(`wrapper/src/jsvalues.c`). What is left is about 1.6 MB per page after the first 20 or so (measured
+2026-11-30, null sink: 432 MB at 20 pages, 662 MB at 160; each `/play` about 2 MB). About 1.2 MB of
+that is Wine's heap fragmentation: a group of 31 small blocks that was full is reused only once all 31
+are free (with the app's C runtime heap moved to a plain private heap it was 0.46 MB per page). V8,
+the shim's objects and the page back stack were ruled out. `AMPLibraryAgent.exe` grows too, about
+0.6 MB per `/enqueue` and 1.3 MB per track change (200 `/next`: 660 to 926 MB, no plateau seen yet).
+Once in about 2,300 pages the service crashed reading a released JavaScript value
+(`JSValueIsObject`); it did not recur.
 
 **Workaround:** restart the service after very long sessions.
 

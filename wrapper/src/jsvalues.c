@@ -5,13 +5,15 @@
  * chunks and V8 collects 3-4 times meanwhile, so the queue only grows. Each of those small blocks
  * also keeps a group of 31 in Wine's heap from being reused, which makes it about 15 MB per page.
  *
- * So the library's own collection callback is run until only KEEP_CHUNKS are left. The newest stay:
- * the delay is what keeps a value that was just released usable for a moment. */
+ * So the library's own collection callback is run until only KEEP_CHUNKS are left, the newest. That
+ * is no grace period the app relies on: the library itself deletes the oldest chunk on each
+ * collection, even one still being filled. KEEP_CHUNKS is a margin over the library's own 0; 0 to 64
+ * measured the same (160 pages, no crash, same titles), 4 ends about 38 MB lower than 64. */
 #include "app.h"
 #include "iat.h"
 #include "jsvalues.h"
 
-#define KEEP_CHUNKS  64        /* about 4 album pages */
+#define KEEP_CHUNKS  4
 #define MAX_CHUNKS   100000    /* more than this is not a chunk count */
 #define COUNT_OFFSET 0x78      /* context group: number of queued chunks (app version 1.1792.39942.0) */
 
