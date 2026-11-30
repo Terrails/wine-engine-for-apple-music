@@ -41,6 +41,8 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - `bin/amctl enqueue`, `dequeue`, `crossfade`, `autoplay`.
 - `POST /atmos?mode=auto|on|off` and `atmos` in the status: the app's Dolby Atmos setting. Songs with an
   Atmos version play on the app's CoreMedia player (no crossfade) unless it is `off`; `bin/amctl atmos`.
+- `/seek` waits (1.5 s at most) for a track that was just started to leave 0 ms: a seek sent right
+  after a `/play` was answered and lost.
 - `/play` with `next=` pauses only once the song plays: a pause before its playback licence came made
   the player go on to the next song (seen once on a fresh start).
 - `GET /status` and `POST /quit` are answered while an `/enqueue` runs (which then stops waiting), and

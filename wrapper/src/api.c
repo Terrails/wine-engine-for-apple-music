@@ -561,6 +561,17 @@ void api_handle(struct sreq *r)
     else if (!strcmp(r->path, "/seek"))
     {
         INT64 ticks = _atoi64(srv_param(r, "ms", v, sizeof(v))) * 10000;     /* TimeSpan: 100 ns units */
+        /* a seek while a track that was just started is still at 0 ms is answered and lost (seen
+         * with a /play and a /seek 16 ms after it): wait for it to start, 1.5 s at most */
+        struct player_status st; DWORD t1 = GetTickCount(); int waited = 0;
+        for (;;)
+        {
+            int starting;
+            player_status(&st); starting = st.has_item && st.playing && st.position_ms <= 0; player_status_free(&st);
+            if (!starting || GetTickCount() - t1 >= START_MOVE_MS) break;
+            waited = 1; pump(20);
+        }
+        if (waited) LOG("API seek: waited %lu ms for the track to start", GetTickCount() - t1);
         hr = ((HRESULT (WINAPI *)(void *, INT64, boolean, void **))VT(player)[22])(player, ticks, FALSE, &act);
         api_command(r, hr, act);
     }
