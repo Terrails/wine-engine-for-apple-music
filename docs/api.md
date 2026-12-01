@@ -316,7 +316,7 @@ Details:
 | `upNext` | array | the next items after the current one in play order, at most 5: `songId` (catalogue ID, `""` for an item the engine is still resolving), `queueItemId`, `section` (`next-added`: Play Next and Add to Queue items, `next`: the rest of the album, `autoplay`). `[]` when nothing is playing or nothing follows |
 | `agentHung` | boolean | an agent call has not returned within 5 s (playback and library calls are stuck) |
 | `agentPhase` | string or `null` | while hung: the call that is stuck, e.g. `MediaAppExecAgentCommandAsync(5045)`; `null` otherwise |
-| `rev` | integer | a counter that changes whenever any other field except `duringEnqueue` changes (the position moves while playing, so a long poll then ends at the next tick; how often the real engine's position moves is not measured); a client hands the last one back to long-poll (below). It starts at a time-based value after a restart. Its presence says that the service has `/lyrics` and the long poll |
+| `rev` | integer | a counter that changes whenever any other field except `duringEnqueue` changes (the position moves while playing, so a long poll then ends at the next tick, about once a second on the real engine); a client hands the last one back to long-poll (below). It starts at a time-based value after a restart. Its presence says that the service has `/lyrics` and the long poll |
 | `duringEnqueue` | boolean | `true` in a status answered while an `/enqueue` runs, else `false`. Its presence (either value) also says that the service answers `/pause`, `/resume` and `/volume` during an `/enqueue` ("Concurrency") |
 
 `nowPlaying` fields:
