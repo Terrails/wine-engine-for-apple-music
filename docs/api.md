@@ -146,8 +146,8 @@ Details:
   A `/play` replaces the queue and drops the enqueued items.
   - `at=end` (default `at=next`) runs the app's "Add to Queue": the song goes
     to the end of `next-added`, behind earlier items (measured after `queue=single`), so a UI can stay
-    two items ahead and have AAC items crossfaded (see "Queue and seamless playback"). Its order
-    against the rest of a `/play`'ed album is not measured.
+    two items ahead and have AAC items crossfaded (see "Queue and seamless playback"). In an album context (`/play` without
+    `queue=single`) it goes after the album rest and the autoplay items, about 20 tracks later.
   - The menu items have no IDs. The service finds them by their titles in the app's UI language
     (looked up once with the app's own resource keys `ObjectMenu_PlayNext/Title` and
     `ObjectMenu_AddToQueue/Title`), then by the English titles, and Play Next also by its position
@@ -186,13 +186,21 @@ Details:
   `ok:true` means the app put them somewhere else (a move across sections is not measured). The
   current item and autoplay items are refused. `moved` is 0 when `after=<current>` names every
   movable item in the order they already have (nothing to do). IDs have at most 20 digits, a
-  trailing comma is refused. Both IDs come from `/queue` or `upNext`.
+  trailing comma is refused. Both IDs come from `/queue` or `upNext`. The app applies a move about
+  150 ms after its call returns, so the answer waits for the queue to show it (up to 1 s). `/status`
+  `upNext` can still lag by up to ~1-2 s after a `/move`.
 - **`/shuffle`, `/repeat`**: the app's shuffle mode (`off`, `tracks`, `albums`) and repeat mode
   (`off`, `all`, `one`) of the engine's own queue; a client that keeps its own queue (as Sidra)
   should leave both `off`. The answer reads the mode back (waits up to 1 s): 202 with
   `"pending":true` when the call succeeded but the mode did not show. `forceoff` appears in the
-  status (the app's own "cannot shuffle") but cannot be set. What `tracks` does to `next-added`,
-  and whether the modes survive a restart, is not measured.
+  status (the app's own "cannot shuffle") but cannot be set. `albums` on an album or catalogue
+  queue reads back `tracks` (202 `pending`, `shuffle:"tracks"`). Changing shuffle or repeat rebuilds
+  `next` and `autoplay` with new `queueItemId`s (a `/move` order is lost); `next-added` items are
+  kept. `shuffle=tracks` also lists the already-played tracks again. `repeat=one` makes `next` 20
+  copies of the song current when it was set, each with a new `queueItemId` (next-added items still
+  play first, once); `repeat=all` wraps the album to its start with no autoplay. Both modes survive
+  a service restart (measured). After a restart with nothing loaded, `/queue` lists the restored
+  queue with `nowPlayingId` `""` while `/status` `upNext` is `[]`.
 - **`/lyrics`**: the lyrics of the playing song, or of the catalogue song `song` (any, playing or
   not; the app's own call, `IPlayer.GetLyricsAsync`, source "any"). `state` is `ttml` (time-synced
   lyrics as TTML in `ttml`, possibly tens of KB, with `language`) or `static` (plain text in `text`).

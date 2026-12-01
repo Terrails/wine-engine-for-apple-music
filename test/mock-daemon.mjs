@@ -193,6 +193,8 @@ async function handle(req, res) {
     case '/repeat': {
       const isShuffle = u.pathname === '/shuffle', modes = isShuffle ? ['off', 'tracks', 'albums'] : ['off', 'all', 'one'];
       if (!modes.includes(q.mode)) return send(400, { ok: false, error: `need mode=${modes.join('|')}` });
+      // as the real engine: for an album or catalogue queue the app turns albums into tracks (202, pending)
+      if (isShuffle && q.mode === 'albums') { shuffle = 'tracks'; return send(202, { ok: true, hresult: '00000000', shuffle, pending: true }); }
       if (isShuffle) shuffle = q.mode; else repeat = q.mode;
       return send(200, { ok: true, hresult: '00000000', [isShuffle ? 'shuffle' : 'repeat']: q.mode });
     }

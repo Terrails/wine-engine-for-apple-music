@@ -737,16 +737,22 @@ static void api_move(struct sreq *r)
             if (SUCCEEDED(hr)) hr = queue_move_before(&tid, 1, ids[0]);
         }
     }
-    if (!noop) pump(100);
-    m = up_list(up, cur);
-    pos = up_find(up, m, ids[0]);
-    if (noop) placed = 1;
-    else if (pos >= 0 && pos + n <= m)
+    /* the app applies the move ~150 ms after the call returns: look until it shows, 1 s at most */
+    for (DWORD t1 = GetTickCount(); ; )
     {
-        placed = 1;
-        for (int i = 0; i < n; i++) if (up[pos + i].id != ids[i]) placed = 0;
-        if (placed && by_before) placed = pos + n < m && up[pos + n].id == tid;
-        else if (placed) placed = after_cur ? pos == 0 : pos > 0 && up[pos - 1].id == tid;
+        if (!noop) pump(50);
+        m = up_list(up, cur);
+        pos = up_find(up, m, ids[0]);
+        placed = 0;
+        if (noop) placed = 1;
+        else if (pos >= 0 && pos + n <= m)
+        {
+            placed = 1;
+            for (int i = 0; i < n; i++) if (up[pos + i].id != ids[i]) placed = 0;
+            if (placed && by_before) placed = pos + n < m && up[pos + n].id == tid;
+            else if (placed) placed = after_cur ? pos == 0 : pos > 0 && up[pos - 1].id == tid;
+        }
+        if (placed || FAILED(hr) || GetTickCount() - t1 >= 1000) break;
     }
     LOG("API move id=%s %s=%s -> %08lx, placed %d", list, by_before ? "before" : "after", target, hr, placed);
     r->status = SUCCEEDED(hr) ? 200 : 500;
