@@ -94,6 +94,11 @@ Cold start takes a few seconds plus Wine's own start. If that line does not come
   `WINEPREFIX="$AM_PREFIX" wineserver -k`.
 - **401 from every request**: your client holds the token of an earlier start. Re-read the token
   file ([api.md](api.md)).
+- **Exit code 5 (or another code above 2) before `SERVE ready`**, with `err:ole:unmarshal_ORPCTHAT
+  invalid flags` in the log: the start-up crash (about 1 start in 30, see
+  [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)). `bin/amd` ends the prefix's Wine session and starts
+  `amd.exe` again, twice at most (the crashed run's log becomes `amd.1.log`). With
+  `AM_KEEP_WINESERVER` set it does not; start it again yourself.
 - **Exit code 4 later on** (`SERVE the agent is gone`): the agent died. Start the service again;
   the log before that line shows why (see "Nothing plays").
 

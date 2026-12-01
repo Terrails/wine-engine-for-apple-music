@@ -208,6 +208,18 @@ since the shim returns proper cache headers, but it is still in the app and can 
 
 **Workaround:** start the service again.
 
+### Start-up crash (about 1 in 30 starts)
+
+`amd.exe` exits with code 5 before `SERVE ready`: a jump to address 0 in `AMP.Services.dll` (a
+C++/WinRT coroutine resumed twice). Just before it Wine logs `err:ole:unmarshal_ORPCTHAT invalid
+flags 0x30000`: a cross-apartment call from a worker thread to the UI thread returned early
+(`RPC_E_INVALID_HEADER`) while the UI thread was still running it. The cause of the early return
+is not found; a stray `SetEvent` on a reused event handle is suspected (an earlier crash of this
+kind came from mmdevapi, see docs/architecture.md).
+
+**Workaround:** none needed: `bin/amd` starts `amd.exe` again (twice at most) after a crash
+before it was ready.
+
 ## Scripts
 
 ### A process whose memory map cannot be read counts as running

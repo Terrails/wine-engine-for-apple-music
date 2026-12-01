@@ -98,6 +98,7 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   waits for the old instance instead of having its session ended by it.
 - The scripts' "is it running" checks count only this prefix's processes (`lab.exe` included).
 - `bin/amd` keeps the logs of the last 5 runs (`amd.log`, `amd.1.log` ... `amd.4.log`).
+- `bin/amd` starts `amd.exe` again (twice at most) after a start-up crash before `SERVE ready`.
 - The service ends the process directly on quit, avoiding a crash in the app's static
   destructors under Wine, and ends the prefix's Wine session after `/quit`.
 

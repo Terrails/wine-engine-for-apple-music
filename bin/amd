@@ -44,11 +44,23 @@ fi
 # graph down to 256-frame cycles. Costs ~70 ms of output delay; nothing here needs lip sync.
 export PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-100}"
 set +e
-env AM_ACCEPT_WELCOME=1 WINEDEBUG="${AMD_WINEDEBUG:-err}" \
-    "PULSE_PROP_OVERRIDE_application.name=${AM_AUDIO_NAME:-Apple Music}" \
-    "PULSE_PROP_OVERRIDE_application.icon_name=multimedia-audio-player" \
-    wine amd.exe serve "${1:-${AM_PORT:-7654}}" > "$LOGS/amd.log" 2>&1 9>&-
-rc=$?
+# A start-up crash (about 1 in 30 starts, KNOWN_ISSUES.md) ends amd.exe before "SERVE ready"
+# with exit 5 or similar: start it again, twice at most. Normal exits (0, 1, 2), signals and a run
+# that was ready are final.
+tries=1
+while :; do
+    env AM_ACCEPT_WELCOME=1 WINEDEBUG="${AMD_WINEDEBUG:-err}" \
+        "PULSE_PROP_OVERRIDE_application.name=${AM_AUDIO_NAME:-Apple Music}" \
+        "PULSE_PROP_OVERRIDE_application.icon_name=multimedia-audio-player" \
+        wine amd.exe serve "${1:-${AM_PORT:-7654}}" > "$LOGS/amd.log" 2>&1 9>&-
+    rc=$?
+    if [ "$rc" -le 2 ] || [ "$rc" -ge 128 ] || [ "$tries" -ge 3 ] || [ -n "$AM_KEEP_WINESERVER" ] ||
+        grep -q 'SERVE ready' "$LOGS/amd.log"; then break; fi
+    echo "bin/amd: amd.exe exited with $rc before it was ready; starting it again" >&2
+    tries=$((tries + 1))
+    am_clean_session
+    am_rotate_log amd
+done
 if [ $rc = 0 ] && [ -z "$AM_KEEP_WINESERVER" ]; then
     for _ in $(seq 40); do am_running AMPLibraryAgent.exe || break; sleep 0.5; done
     wineserver -k 2>/dev/null 9>&-
