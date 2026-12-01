@@ -187,8 +187,9 @@ Details:
   app's move call inserts **before** the given item (measured); `after` is translated: the items go
   before the first remaining item behind the target, or, when the target is the last one, in two
   moves. `placed` says whether the queue shows the items right where asked: `false` with
-  `ok:true` means the app put them somewhere else (a move across sections is not measured). The
-  current item and autoplay items are refused. `moved` is 0 when `after=<current>` names every
+  `ok:true` means the app put them somewhere else. Across sections, measured once: a `next-added` item
+  moved before the first `next` item landed right there and stayed `next-added`; a `next` item moved
+  into `next-added`, or a `next-added` item moved between two `next` items, is not measured. The current item and autoplay items are refused. `moved` is 0 when `after=<current>` names every
   movable item in the order they already have (nothing to do). IDs have at most 20 digits, a
   trailing comma is refused. Both IDs come from `/queue` or `upNext`. The app applies a move about
   150 ms after its call returns, so the answer waits for the queue to show it (up to 1 s). `/status`
