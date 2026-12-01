@@ -11,7 +11,9 @@
  * no CORS headers and the custom header forces a preflight that is refused).
  *
  *   GET  /status                              state + now playing
+ *   GET  /status?wait=<ms>&rev=<n>            the same, but not before the status changed from that rev (or wait ms passed)
  *   GET  /queue[?history=<n>]                 every queue item
+ *   GET  /lyrics[?song=<id>]                  lyrics of the playing or of a catalogue song
  *   POST /play?song=<id>&album=<id>[&storefront=<cc>][&queue=single][&next=<id>&nextAlbum=<id>]   play a catalogue song
  *   POST /play?album=<id>[&storefront=<cc>]             play a catalogue album
  *   POST /pause  /resume  /stop  /previous
@@ -50,6 +52,9 @@ int server_start(int port, server_handler handler, WCHAR *token_path, size_t tok
 void server_process(void);
 /* 1 while a POST /enqueue handler runs (main thread; also true in the requests answered inside it) */
 int server_enqueue_running(void);
+/* the status revision long polls wait on (set by api.c whenever the status changed) and how many of them wait now */
+void server_set_rev(LONG rev);
+int server_waiters(void);
 /* value of a query parameter ("a=1&b=2"), or "" */
 const char *srv_param(const struct sreq *r, const char *name, char *buf, size_t size);
 

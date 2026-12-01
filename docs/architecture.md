@@ -252,6 +252,28 @@ splits it. Quality: `IPlaybackSettings` 21/22 `LosslessAudio`, 23/24
 them as `crossfadeEnabled`/`crossfadeSeconds` in its preferences); the engine crossfades
 only in its AAC player ([api.md](api.md), "Queue and seamless playback").
 
+### How `/lyrics` works
+
+`wrapper/src/lyrics.c`. The song is the now playing item's `ContentDescriptor`
+(`IContentDescriptorDriven` slot 6), or one built from `song` with
+`IContentDescriptorStatics` (slot 7 `DeserializeContentDescriptors`) from
+`[{"kind":"song","identifiers":{"storeAdamID":"<id>"}}]`. Then `IPlayer` slot 50
+`GetLyricsAsync(ContentDescriptor, LyricsSource)` (source 0 = Any; the values are `Any`/`None` 0, `UserCustom` 1,
+`Store` 2, `StoreSyllable` 3), an `IAsyncOperation<LyricsInfo>` waited for 5 s with `await_async()`.
+`ILyricsInfo` (`{8dc3ca60-b650-5649-b901-d152b6c110f4}`): 6 `LyricsState` (0 unknown, 1 none,
+2 static, 3 TTML, 4 error, 5 no-lyrics placeholder), 7 `LyricsSource`, 12 `HaveLyrics`, 13
+`GetStaticLyrics`, 14 `GetTTML`, 15 `GetLanguage`. TTML is tens of KB, so it goes through `ws_dup()`
+(heap) and the reply through the request's heap body. `IPlayer` 51 `ReportLyricsAsync` (display metrics)
+is never called.
+
+### How the status long poll works
+
+`status_build()` in `api.c` is the status without `duringEnqueue` and `rev`; its FNV-1a hash is
+compared on every `/status` answer and, while a long poll waits (`server_waiters()`), every 100 ms
+from `api_idle()` (the main loop pumps for 100 ms): a change bumps `rev` and `server_set_rev()`.
+The waiting is in the connection thread (`srv_long_poll()` in `server.c`), which polls the revision every
+20 ms and then queues an ordinary `/status`.
+
 ## Sign-in and AuthKit
 
 - `bin/amd-signin` runs `amd.exe signin`, which calls `AccountViewModel.SignInAsync(true)`. The
@@ -340,6 +362,7 @@ separate app preferences, while the ApplicationData settings (registry) are shar
 | `app.c` | start-up sequence above, `pump()` (message loop, queued dialogs, API requests) |
 | `play.c` | `/play`: album page by deep link, song in its album (album action + queue jump); `/enqueue` (Play Next, Add to Queue from the context menu) |
 | `page.c` | page model: deep links, walking a page's or container's items, `dispatch_action()` |
+| `lyrics.c` | `/lyrics`: `IPlayer.GetLyricsAsync` and `ILyricsInfo` |
 | `queue.c` | the play queue: open it, find, list and remove items, jump to one, autoplay |
 | `vec.c` | a small `IVector<T>` for arguments the app wants as a collection |
 | `player.c` | `IPlayer`, playback settings (quality, crossfade), the saved volume (`LastVolume`), status snapshot |

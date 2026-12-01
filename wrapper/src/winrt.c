@@ -25,6 +25,17 @@ const char *ws(HSTRING h)
     return b;
 }
 
+char *ws_dup(HSTRING h)
+{
+    const WCHAR *w = wz(h);
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    char *s = malloc(n > 0 ? n : 1);
+    if (!s) return NULL;
+    s[0] = 0;
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+    return s;
+}
+
 const WCHAR *wz(HSTRING h) { return h ? WindowsGetStringRawBuffer(h, NULL) : L""; }
 
 int is_classic_iid(REFIID iid)

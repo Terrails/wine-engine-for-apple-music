@@ -11,6 +11,7 @@
 //              /mock/restart; shuffle has no effect, repeat one restarts the current item at its end),
 //              MOCK_READY_AFTER_MS (status ready:false and POSTs 503 "player not ready" for that long
 //              after the start), MOCK_ENQUEUE_NO_ID=1 (/enqueue answers queueItemId "" but queues the item).
+// GET /status?wait=<ms>&rev=<n> is a long poll (status field rev), GET /lyrics answers a canned TTML (song=1: none).
 // Test controls: POST /mock/hang?call=<phase>, /mock/seamless?on=0|1, /mock/enqueue-delay?ms=<n>
 // (every /enqueue takes n ms longer), /mock/restart?ms=<n> (a service restart: the queue and the
 // current item are gone, not ready for n ms, default MOCK_READY_AFTER_MS or 5000; settings are kept).
@@ -64,31 +65,62 @@ async function lookup(q) {
 }
 const digits = (v) => /^\d+$/.test(v ?? '');
 const NOT_FOUND = (ms) => ({ ok: false, error: 'item not found on the album page', pageError: false, loadMs: ms });
+function statusObject() {
+  tick();
+  const known = (now() - startedAt) * SPEED >= FORMAT_UNKNOWN_MS;
+  const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality, atmos, shuffle, repeat,
+    nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date,
+      format: known ? 'lossless' : 'unknown', sampleRate: known ? '44.1' : '', bitDepth: known ? '16' : '', positionMs: Math.round(shown()), durationMs: cur.dur } : null,
+    agentHung: !!hung, agentPhase: hung };
+  if (seamless) {
+    if (st.nowPlaying) st.nowPlaying.queueItemId = cur.qid || '';
+    const up = cur ? [...upNext.map((t) => ({ t, section: 'next-added' })), ...(autoplay ? [{ t: autoItem(), section: 'autoplay' }] : [])] : [];
+    Object.assign(st, { crossfade, autoplay, upNext: up.slice(0, 5).map(({ t, section }) => ({ songId: t.id, queueItemId: t.qid, section })) });
+  }
+  return st;
+}
+// rev: moves whenever the status (without duringEnqueue) changes; found by looking, as the service does
+let revCount = now() % 1e6, revSig = '';
+function revision(st = statusObject()) {
+  const sig = JSON.stringify(st);
+  if (sig !== revSig) { revSig = sig; revCount++; }
+  return revCount;
+}
+let waiters = 0, longPollLogged = false;
+// GET /status?wait=<ms>&rev=<n>: held until the rev is no longer n or wait ms (25 s at most) passed; 4 waiters at most
+async function longPoll(req, u) {
+  const wait = u.searchParams.get('wait'), rev = u.searchParams.get('rev');
+  if (req.method !== 'GET' || !digits(wait) || !digits(rev) || wait.length > 9 || rev.length > 10 || waiters >= 4) return true;
+  if (!longPollLogged) { longPollLogged = true; log('status long-poll in use (wait=' + wait + ')'); }
+  const end = now() + Math.min(+wait, 25000); let gone = false;
+  const onClose = () => { gone = true; };
+  req.socket.once('close', onClose);
+  waiters++;
+  try { while (!gone && now() < end && revision() === +rev) await sleep(50); } finally { waiters--; req.socket.off('close', onClose); }
+  return !gone;
+}
 async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
   const send = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (req.headers.authorization !== 'Bearer mocktoken') return send(401, { error: 'missing or wrong token' });
-  if (u.pathname === '/status') {
-    tick();
-    const known = (now() - startedAt) * SPEED >= FORMAT_UNKNOWN_MS;
-    const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality, atmos, shuffle, repeat,
-      nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date,
-        format: known ? 'lossless' : 'unknown', sampleRate: known ? '44.1' : '', bitDepth: known ? '16' : '', positionMs: Math.round(shown()), durationMs: cur.dur } : null,
-      agentHung: !!hung, agentPhase: hung };
-    if (seamless) {
-      st.duringEnqueue = running === '/enqueue';
-      if (st.nowPlaying) st.nowPlaying.queueItemId = cur.qid || '';
-      const up = cur ? [...upNext.map((t) => ({ t, section: 'next-added' })), ...(autoplay ? [{ t: autoItem(), section: 'autoplay' }] : [])] : [];
-      Object.assign(st, { crossfade, autoplay, upNext: up.slice(0, 5).map(({ t, section }) => ({ songId: t.id, queueItemId: t.qid, section })) });
-    }
-    return send(200, st);
-  }
+  if (u.pathname === '/status') { const st = statusObject(); return send(200, { ...st, duringEnqueue: seamless ? running === '/enqueue' : undefined, rev: revision(st) }); }
   log(req.method, req.url);
   const q = Object.fromEntries(u.searchParams);
-  if (req.method === 'POST' && now() < readyAt && u.pathname !== '/quit' && !u.pathname.startsWith('/mock/'))
+  if ((req.method === 'POST' || (u.pathname === '/lyrics' && req.method === 'GET')) && now() < readyAt && u.pathname !== '/quit' && !u.pathname.startsWith('/mock/'))
     return send(503, { error: 'player not ready' });
   if (!seamless && ['/crossfade', '/enqueue', '/dequeue', '/autoplay'].includes(u.pathname)) return send(404, { error: 'unknown endpoint' });
   switch (u.pathname) {
+    case '/lyrics': {   // GET: the playing song's, or song=<id>'s; song 1 (the autoplay item) has none
+      if (req.method !== 'GET') return send(404, { error: 'unknown endpoint' });
+      if (q.song !== undefined && q.song !== '' && (!digits(q.song) || q.song.length > 20)) return send(400, { ok: false, error: 'song must be a numeric catalogue ID' });
+      if (hung) return send(503, { ok: false, error: 'the agent is not responding', agentPhase: hung });
+      const id = q.song || cur?.id;
+      if (!id) return send(409, { ok: false, error: 'nothing playing' });
+      await sleep(300);
+      if (id === '1') return send(404, { ok: false, songId: id, state: 'none' });
+      return send(200, { ok: true, songId: id, state: 'ttml', language: 'en',
+        ttml: '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="0.0s" end="2.0s">Mock lyrics</p></div></body></tt>' });
+    }
     case '/play': {
       await sleep(900);
       try {
@@ -239,7 +271,8 @@ function pump() {
   handle(r.req, r.res).catch((e) => log('!!', e)).finally(() => { running = null; pump(); });
   pump();   // an /enqueue just started: let waiting nested requests through
 }
-http.createServer((req, res) => {
+http.createServer(async (req, res) => {
+  if (req.url.startsWith('/status?') && req.headers.authorization === 'Bearer mocktoken' && !(await longPoll(req, new URL(req.url, 'http://x')))) return;
   queue.push({ req, res, path: req.url.split('?')[0] });
   pump();
 }).listen(PORT, '127.0.0.1', () => log('mock on', PORT));

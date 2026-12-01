@@ -3,6 +3,7 @@
 #include <math.h>
 #include "common.h"
 #include "api.h"
+#include "lyrics.h"
 #include "play.h"
 #include "player.h"
 #include "queue.h"
@@ -35,35 +36,46 @@ static int all_digits(const char *s) { for (; *s; s++) if (*s < '0' || *s > '9')
 static const char *const section_names[] = { "", "history", "current", "next-added", "next", "autoplay" };
 static int all_lower(const char *s) { for (; *s; s++) if (*s < 'a' || *s > 'z') return 0; return 1; }
 
-/* GET /status */
-static void api_status(struct sreq *r)
+/* the agent watchdog: every agent call arms a 5 s timer; AgentIsHung while one overran.
+ * AgentPhase names the call, but keeps its last value after a recovery, so it is read only while hung
+ * (*phase is then a string to delete, else NULL) */
+static int agent_hung(HSTRING *phase)
 {
-    struct player_status st; struct json j;
+    boolean hung = 0;
+    *phase = NULL;
+    if (g_sp) CALL1(g_sp, 18, &hung);   /* IServiceProvider.get_AgentIsHung */
+    if (hung) CALL1(g_sp, 16, phase);   /* get_AgentPhase */
+    return hung;
+}
+
+/* The status JSON up to and including agentPhase, without the closing brace: what rev is made of. */
+static void status_build(struct json *j)
+{
+    struct player_status st;
     player_status(&st);
     /* PlayerState's Volume can be stale while nothing plays: report the last one /volume set */
     if (!st.playing && volume_saved() >= 0) st.volume = volume_saved();
-    json_init(&j, r->body, sizeof(r->body));
-    json_raw(&j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"atmos\":\"%s\",\"shuffle\":\"%s\",\"repeat\":\"%s\",\"nowPlaying\":",
+    json_raw(j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"atmos\":\"%s\",\"shuffle\":\"%s\",\"repeat\":\"%s\",\"nowPlaying\":",
              st.ready && !api_quit_requested ? "true" : "false", account_signed_in() ? "true" : "false", st.playing ? "true" : "false",
              st.paused ? "true" : "false", st.volume, quality_get(), atmos_get(), shuffle_name(st.shuffle), repeat_name(st.repeat));
     if (st.has_item)
     {
-        json_raw(&j, "{\"title\":"); json_str(&j, ws(st.title));
-        json_raw(&j, ",\"songId\":"); json_str(&j, ws(st.song_id));
-        json_raw(&j, ",\"genre\":"); json_str(&j, ws(st.genre));
-        json_raw(&j, ",\"releaseDate\":"); json_str(&j, ws(st.release_date));
-        json_raw(&j, ",\"artist\":"); json_str(&j, ws(st.artist));
-        json_raw(&j, ",\"album\":"); json_str(&j, ws(st.album));
-        json_raw(&j, ",\"format\":\"%s\",\"sampleRate\":", st.format); json_str(&j, ws(st.sample_rate));
-        json_raw(&j, ",\"bitDepth\":"); json_str(&j, ws(st.bit_depth));
-        json_raw(&j, ",\"positionMs\":%I64d,\"durationMs\":%I64d,\"queueItemId\":", st.position_ms, st.duration_ms);
-        if (st.queue_item_id) json_raw(&j, "\"%I64u\"}", st.queue_item_id); else json_raw(&j, "\"\"}");
+        json_raw(j, "{\"title\":"); json_str(j, ws(st.title));
+        json_raw(j, ",\"songId\":"); json_str(j, ws(st.song_id));
+        json_raw(j, ",\"genre\":"); json_str(j, ws(st.genre));
+        json_raw(j, ",\"releaseDate\":"); json_str(j, ws(st.release_date));
+        json_raw(j, ",\"artist\":"); json_str(j, ws(st.artist));
+        json_raw(j, ",\"album\":"); json_str(j, ws(st.album));
+        json_raw(j, ",\"format\":\"%s\",\"sampleRate\":", st.format); json_str(j, ws(st.sample_rate));
+        json_raw(j, ",\"bitDepth\":"); json_str(j, ws(st.bit_depth));
+        json_raw(j, ",\"positionMs\":%I64d,\"durationMs\":%I64d,\"queueItemId\":", st.position_ms, st.duration_ms);
+        if (st.queue_item_id) json_raw(j, "\"%I64u\"}", st.queue_item_id); else json_raw(j, "\"\"}");
     }
-    else json_raw(&j, "null");
+    else json_raw(j, "null");
     {
         int on, secs, n, shown = 0; struct queue_entry up[6]; DWORD t0 = GetTickCount();
         crossfade_get(&on, &secs);
-        json_raw(&j, ",\"crossfade\":{\"on\":%s,\"seconds\":%d},\"autoplay\":%s,\"upNext\":[", on ? "true" : "false", secs,
+        json_raw(j, ",\"crossfade\":{\"on\":%s,\"seconds\":%d},\"autoplay\":%s,\"upNext\":[", on ? "true" : "false", secs,
                  queue_autoplay() ? "true" : "false");
         n = st.has_item ? queue_upcoming(up, ARRAY_SIZE(up), 1) : 0;
         for (int i = 0; i < n && shown < 5; i++)
@@ -73,24 +85,55 @@ static void api_status(struct sreq *r)
              * item: skip the current item while it is still listed as up next */
             if (up[i].id == st.queue_item_id) continue;
             WideCharToMultiByte(CP_UTF8, 0, up[i].adam, -1, adam, sizeof(adam), NULL, NULL);
-            json_raw(&j, "%s{\"songId\":", shown++ ? "," : ""); json_str(&j, adam);
-            json_raw(&j, ",\"queueItemId\":\"%I64u\",\"section\":\"%s\"}", up[i].id, section_names[up[i].kind]);
+            json_raw(j, "%s{\"songId\":", shown++ ? "," : ""); json_str(j, adam);
+            json_raw(j, ",\"queueItemId\":\"%I64u\",\"section\":\"%s\"}", up[i].id, section_names[up[i].kind]);
         }
-        json_raw(&j, "]");
+        json_raw(j, "]");
         if (GetTickCount() - t0 > 20) LOG("status: queue took %lu ms", GetTickCount() - t0);
     }
-    {   /* the agent watchdog: every agent call arms a 5 s timer; AgentIsHung while one overran.
-         * AgentPhase names the call, but keeps its last value after a recovery, so only while hung */
-        boolean hung = 0; HSTRING phase = NULL;
-        if (g_sp) CALL1(g_sp, 18, &hung);   /* IServiceProvider.get_AgentIsHung */
-        if (hung) CALL1(g_sp, 16, &phase);  /* get_AgentPhase */
-        json_raw(&j, ",\"agentHung\":%s,\"agentPhase\":", hung ? "true" : "false");
-        if (phase) json_str(&j, ws(phase)); else json_raw(&j, "null");
+    {
+        HSTRING phase; int hung = agent_hung(&phase);
+        json_raw(j, ",\"agentHung\":%s,\"agentPhase\":", hung ? "true" : "false");
+        if (phase) json_str(j, ws(phase)); else json_raw(j, "null");
         if (phase) WindowsDeleteString(phase);
     }
-    json_raw(&j, ",\"duringEnqueue\":%s}", server_enqueue_running() ? "true" : "false");
     player_status_free(&st);
+}
+
+/* rev: a counter that moves whenever the status (without duringEnqueue and rev) changes, found by hashing it
+ * on each answer and, while a long poll waits, every 100 ms (api_watch). A client hands the last one back. */
+static LONG api_rev; static UINT32 api_sig;
+
+static void status_note(const char *s, size_t n)
+{
+    UINT32 h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+    if (h == api_sig && api_rev) return;
+    api_sig = h;
+    if (!api_rev) api_rev = GetTickCount() % 1000000;   /* a restarted service rarely repeats an old rev */
+    api_rev++;
+    server_set_rev(api_rev);
+}
+
+/* GET /status */
+static void api_status(struct sreq *r)
+{
+    struct json j;
+    json_init(&j, r->body, sizeof(r->body));
+    status_build(&j);
+    status_note(j.b, j.n);
+    json_raw(&j, ",\"duringEnqueue\":%s,\"rev\":%ld}", server_enqueue_running() ? "true" : "false", (long)api_rev);
     r->status = 200;
+}
+
+/* while a long poll waits: look at the status for a change (nothing here waits for anything) */
+static void api_watch(void)
+{
+    static char buf[8192]; struct json j;
+    if (!server_waiters()) return;
+    json_init(&j, buf, sizeof(buf));
+    status_build(&j);
+    status_note(j.b, j.n);
 }
 
 struct qlist { struct json *j; UINT64 cur; int n; };
@@ -127,6 +170,66 @@ static void api_queue(struct sreq *r)
     player_status_free(&st);
     if (GetTickCount() - t0 > 50) LOG("queue: %d items in %lu ms", l.n, GetTickCount() - t0);
     reply_json(r, 200, &j);
+}
+
+/* GET /lyrics[?song=<id>]: the lyrics of the playing song or of a catalogue song, as TTML or plain text.
+ * Waits for the app's lyrics call (5 s at most), during which nothing else is answered. */
+static void api_lyrics(struct sreq *r)
+{
+    char given[24], song[24]; struct player_status st; struct lyrics ly; struct json j; HRESULT hr; HSTRING phase;
+    DWORD t0 = GetTickCount(); const char *state = "none";
+    srv_param(r, "song", given, sizeof(given));
+    if (given[0] && (!all_digits(given) || strlen(given) > 20))
+    { reply(r, 400, "{\"ok\":false,\"error\":\"song must be a numeric catalogue ID\"}"); return; }
+    if (api_quit_requested) { reply(r, 503, "{\"error\":\"the service is quitting\"}"); return; }
+    if (!get_player()) { reply(r, 503, "{\"error\":\"player not ready\"}"); return; }
+    if (agent_hung(&phase))
+    {
+        json_init(&j, r->body, sizeof(r->body));
+        json_raw(&j, "{\"ok\":false,\"error\":\"the agent is not responding\",\"agentPhase\":");
+        if (phase) json_str(&j, ws(phase)); else json_raw(&j, "null");
+        json_raw(&j, "}");
+        if (phase) WindowsDeleteString(phase);
+        r->status = 503;
+        return;
+    }
+    player_status(&st);
+    lstrcpynA(song, given[0] ? given : st.has_item ? ws(st.song_id) : "", sizeof(song));
+    player_status_free(&st);
+    if (!given[0] && !st.has_item) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
+    hr = lyrics_get(given, &ly);
+    if (hr == S_FALSE) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
+    if (FAILED(hr) || ly.st == 3)
+    {
+        r->status = 500;
+        snprintf(r->body, sizeof(r->body), "{\"ok\":false,\"hresult\":\"%08lx\"}", FAILED(hr) ? hr : ly.err);
+        state = "failed";
+    }
+    else if (ly.st != 1) { reply(r, 503, "{\"ok\":false,\"error\":\"lyrics did not load within 5 s\"}"); state = "timeout"; }
+    else
+    {
+        state = ly.state == LYRICS_TTML ? "ttml" : ly.state == LYRICS_STATIC ? "static" : ly.state == LYRICS_NONE ? "none" :
+                ly.state == LYRICS_PLACEHOLDER ? "placeholder" : ly.state == LYRICS_ERROR ? "error" : "unknown";
+        if ((ly.state == LYRICS_TTML || ly.state == LYRICS_STATIC) && ly.text)
+        {
+            json_init_heap(&j, strlen(ly.text) + 256);
+            json_raw(&j, "{\"ok\":true,\"songId\":"); json_str(&j, song);
+            json_raw(&j, ",\"state\":\"%s\",\"language\":", state); json_str(&j, ws(ly.language));
+            json_raw(&j, ",\"%s\":", ly.state == LYRICS_TTML ? "ttml" : "text"); json_str(&j, ly.text);
+            json_raw(&j, "}");
+            reply_json(r, 200, &j);
+        }
+        else
+        {   /* no lyrics (404); an error state, or text that did not come (500) */
+            if (ly.state == LYRICS_TTML || ly.state == LYRICS_STATIC) state = "error";
+            r->status = !strcmp(state, "error") ? 500 : 404;
+            json_init(&j, r->body, sizeof(r->body));
+            json_raw(&j, "{\"ok\":false,\"songId\":"); json_str(&j, song);
+            json_raw(&j, ",\"state\":\"%s\"}", state);
+        }
+    }
+    LOG("API lyrics song=%s -> %s, %u bytes, %lu ms", song, state, ly.text ? (unsigned)strlen(ly.text) : 0, GetTickCount() - t0);
+    lyrics_free(&ly);
 }
 
 /* POST /quality?q=aac|lossless|hires */
@@ -413,7 +516,7 @@ static const char *state_name(const struct player_status *st)
     return st->playing ? "playing" : st->paused ? "paused" : "stopped";
 }
 
-/* Between requests (main loop, every 250 ms): a line when the wall clock jumps against the tick count
+/* Between requests (main loop, every 100 ms): api_watch() each time, the rest once a second at most: a line when the wall clock jumps against the tick count
  * (a host suspend, if Wine's tick count stops in it), and once a second at most from one status read:
  * a line per playing/paused/stopped or item change, a heartbeat every 10 minutes, a pending /autoplay
  * once something plays (at most every 2 s), the saved volume set again on each new item that
@@ -426,6 +529,7 @@ void api_idle(void)
     static UINT64 last_item, volume_item; static int volume_tries; static const char *last_state;
     struct player_status st; HRESULT hr; FILETIME ft; ULONGLONG tick = GetTickCount64(); INT64 wall; UINT64 item;
 
+    api_watch();
     GetSystemTimeAsFileTime(&ft);
     wall = (INT64)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000);
     if (last_tick)
@@ -710,8 +814,9 @@ void api_handle(struct sreq *r)
     void *player = get_player(), *act = NULL; char v[32]; HRESULT hr;
     if (!strcmp(r->method, "GET") && !strcmp(r->path, "/status")) { api_status(r); return; }
     if (!strcmp(r->method, "GET") && !strcmp(r->path, "/queue")) { api_queue(r); return; }
-    if (strcmp(r->method, "POST")) { reply(r, 405, "{\"error\":\"use POST (GET only for /status, /queue)\"}"); return; }
-    if (!strcmp(r->path, "/quit")) { api_quit_requested = 1; reply(r, 200, "{\"ok\":true}"); return; }
+    if (!strcmp(r->method, "GET") && !strcmp(r->path, "/lyrics")) { api_lyrics(r); return; }
+    if (strcmp(r->method, "POST")) { reply(r, 405, "{\"error\":\"use POST (GET only for /status, /queue, /lyrics)\"}"); return; }
+    if (!strcmp(r->path, "/quit")) { api_quit_requested = 1; server_set_rev(++api_rev); reply(r, 200, "{\"ok\":true}"); return; }
     /* requests queued behind a /quit must not start anything: the engine is being stopped */
     if (api_quit_requested) { reply(r, 503, "{\"error\":\"the service is quitting\"}"); return; }
     if (!player) { reply(r, 503, "{\"error\":\"player not ready\"}"); return; }

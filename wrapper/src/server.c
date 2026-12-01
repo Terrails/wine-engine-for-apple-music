@@ -150,12 +150,13 @@ static struct sreq *srv_take_locked(int nested)
 static void srv_free(struct sreq *r) { CloseHandle(r->done); free(r->big); free(r); }
 
 /* the client closed its end while the request was waiting */
-static int srv_client_gone(SOCKET s)
+static int srv_client_gone(SOCKET s, int eof_counts)
 {
-    fd_set fds; struct timeval tv = {0, 0}; char c;
+    fd_set fds; struct timeval tv = {0, 0}; char c; int n;
     FD_ZERO(&fds); FD_SET(s, &fds);
     if (select(0, &fds, NULL, NULL, &tv) <= 0) return 0;
-    return recv(s, &c, 1, MSG_PEEK) <= 0;
+    n = recv(s, &c, 1, MSG_PEEK);
+    return n < 0 || (n == 0 && eof_counts);
 }
 
 /* wait for the main thread to answer r; returns 1 when it has (r is then ours to send and free), 0 when
@@ -167,7 +168,7 @@ static int srv_wait(SOCKET s, struct sreq *r)
 {
     DWORD t0 = GetTickCount(); int done, gone = 0, ours = 0;
     while (!(done = WaitForSingleObject(r->done, 100) == WAIT_OBJECT_0))
-        if (GetTickCount() - t0 >= SRV_WAIT_MS || (gone = srv_conns > SRV_MAX_CONN / 2 && srv_client_gone(s))) break;
+        if (GetTickCount() - t0 >= SRV_WAIT_MS || (gone = srv_conns > SRV_MAX_CONN / 2 && srv_client_gone(s, 1))) break;
     if (done) return 1;
     EnterCriticalSection(&srv_cs);
     if (r->finished) done = 1;
@@ -184,11 +185,50 @@ static int srv_wait(SOCKET s, struct sreq *r)
     return done;
 }
 
+#define SRV_MAX_WAITERS 4           /* long polls waiting at once; more are answered at once */
+#define SRV_LONGPOLL_MAX_MS 25000   /* the longest wait= */
+static volatile LONG srv_rev, srv_waiters;
+
+void server_set_rev(LONG rev) { InterlockedExchange(&srv_rev, rev); }
+int server_waiters(void) { return srv_waiters; }
+
 static void srv_reading_done(struct srv_conn *c)
 {
     EnterCriticalSection(&srv_cs);
     c->reading = 0;
     LeaveCriticalSection(&srv_cs);
+}
+
+/* a decimal number of at most `max` digits */
+static int srv_number(const char *s, size_t max)
+{
+    size_t n = strlen(s);
+    if (!n || n > max) return 0;
+    for (; *s; s++) if (*s < '0' || *s > '9') return 0;
+    return 1;
+}
+
+/* GET /status?wait=<ms>&rev=<n>: hold the request until the status revision is no longer n, or wait ms
+ * (25 s at most) have passed; then it is queued like any /status. A request without both numbers, or one
+ * too many waiting, goes on at once. Returns 0 when the client left meanwhile (r is not to be answered). */
+static int srv_long_poll(struct srv_conn *c, SOCKET s, struct sreq *r)
+{
+    char w[16], v[16]; DWORD wait, t0 = GetTickCount(); LONG rev; int gone = 0;
+    if (strcmp(r->method, "GET") || strcmp(r->path, "/status")) return 1;
+    if (!srv_number(srv_param(r, "wait", w, sizeof(w)), 9) || !srv_number(srv_param(r, "rev", v, sizeof(v)), 10)) return 1;
+    wait = atol(w) > SRV_LONGPOLL_MAX_MS ? SRV_LONGPOLL_MAX_MS : atol(w);
+    rev = (LONG)strtoul(v, NULL, 10);
+    if (InterlockedIncrement(&srv_waiters) <= SRV_MAX_WAITERS)
+    {
+        srv_reading_done(c);       /* else the connections behind this one wait for it in srv_queue() */
+        while (srv_rev == rev && GetTickCount() - t0 < wait)
+        {
+            if (srv_client_gone(s, 0)) { gone = 1; break; }
+            Sleep(20);
+        }
+    }
+    InterlockedDecrement(&srv_waiters);
+    return !gone;
 }
 
 /* queue r. The connection threads run in any order, so requests that arrived together are put back in the
@@ -259,6 +299,7 @@ static void srv_connection(struct srv_conn *c)
     if ((q = strchr(sp1 + 1, '?'))) { *q = 0; lstrcpynA(r->query, q + 1, sizeof(r->query)); }
     lstrcpynA(r->path, sp1 + 1, sizeof(r->path));
 
+    if (!srv_long_poll(c, s, r)) { srv_free(r); return; }
     srv_queue(c, r);
     if (srv_wait(s, r))
     {

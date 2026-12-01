@@ -18,17 +18,16 @@ its own autoplay.
 and `/dequeue` when the UI's queue changes. `/autoplay?on=0` keeps the engine's autoplay from
 sounding after the last item.
 
-### No push events, lyrics or library in the API
+### No library, playlist browsing or search in the API
 
-The API offers playback control, a status snapshot, the whole queue (`GET /queue`) with reordering
-(`/move`), Play Next and Add to Queue (`/enqueue`), removing items, the autoplay switch and shuffle
-and repeat. There are no events (clients poll `GET /status`), no lyrics, and no access to the
+The API offers playback control, a status snapshot (also as a long poll), the whole queue
+(`GET /queue`) with reordering (`/move`), Play Next and Add to Queue (`/enqueue`), removing items,
+the autoplay switch, shuffle and repeat, and lyrics (`GET /lyrics`). There is no access to the
 library or playlists. The app has interfaces for these; they are not wired up. The app's own
 search is not used either.
 
-**Workaround:** poll `/status` (a few times per second is fine); take catalogue, library, playlists
-and lyrics from another source, e.g. music.apple.com (the Sidra fork) or the public iTunes Search
-API.
+**Workaround:** take catalogue, library and playlists from another source, e.g. music.apple.com
+(the Sidra fork) or the public iTunes Search API.
 
 ### `volume` in the status can be stale before the first `/volume` in a prefix
 

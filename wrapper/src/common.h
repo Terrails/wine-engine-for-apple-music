@@ -34,6 +34,7 @@ void say(const char *what, HRESULT hr);
 /* ---- winrt.c ---- */
 HSTRING hs(const WCHAR *s);               /* new HSTRING; the caller deletes it (one-shot code may not) */
 const char *ws(HSTRING h);                /* HSTRING -> UTF-8, valid until 8 more calls */
+char *ws_dup(HSTRING h);               /* HSTRING -> UTF-8 on the heap, any length ("" for NULL); the caller frees */
 const WCHAR *wz(HSTRING h);               /* HSTRING -> WCHAR*, "" for NULL */
 int is_classic_iid(REFIID iid);           /* {xxxxxxxx-0000-0000-C000-000000000046} */
 /* activation factory of an AMP.Services class (DllGetActivationFactory of AMP.Services.dll) */

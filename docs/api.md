@@ -50,12 +50,13 @@ main process) and never hand the token to the page.
 
 ## Endpoints
 
-`GET` is accepted for `/status` and `/queue`; everything else is `POST`.
+`GET` is accepted for `/status`, `/queue` and `/lyrics`; everything else is `POST`.
 
 | Endpoint | Parameters | Success response |
 |---|---|---|
-| `GET /status` | none | the status object (below) |
+| `GET /status` | `wait=<ms>` + `rev=<n>` (long poll, below) | the status object (below) |
 | `GET /queue` | `history=<n>` (the last n history items, default 0, at most 500) | `{"ok":true,"nowPlayingId":"2842","items":[{"songId":"…","queueItemId":"2842","section":"current","title":"…"},…],"historyCount":37}` |
+| `GET /lyrics` | `song=<id>` (default: the playing song) | `{"ok":true,"songId":"…","state":"ttml","language":"en","ttml":"<tt …>…</tt>"}` or `"state":"static","text":"…"` |
 | `POST /play` | `album=<id>` (required), `song=<id>`, `storefront=<cc>`, `queue=single`, `next=<id>` + `nextAlbum=<id>` | `{"ok":true,"hresult":"00000000","loadMs":812}` |
 | `POST /pause` | none | `{"ok":true,"hresult":"00000000"}` |
 | `POST /resume` | none | same |
@@ -82,7 +83,8 @@ client should feature-detect them (a 404 with that body, or `upNext` missing fro
 The status field `duringEnqueue` is newer still: only a service that has it answers `/pause`,
 `/resume` and `/volume` while an `/enqueue` runs (see "Concurrency"). `/queue`, `/move`, `/shuffle`,
 `/repeat` and the status fields `shuffle` and `repeat` are newer again: a service whose status has
-`shuffle` has them all (an older one answers 404, or 405 for the GET `/queue`).
+`shuffle` has them all (an older one answers 404, or 405 for the GET `/queue`). `/lyrics`, the long poll
+(`wait`, `rev`) and the status field `rev` are newer again: a service whose status has `rev` has them.
 
 Details:
 
@@ -191,6 +193,15 @@ Details:
   `"pending":true` when the call succeeded but the mode did not show. `forceoff` appears in the
   status (the app's own "cannot shuffle") but cannot be set. What `tracks` does to `next-added`,
   and whether the modes survive a restart, is not measured.
+- **`/lyrics`**: the lyrics of the playing song, or of the catalogue song `song` (any, playing or
+  not; the app's own call, `IPlayer.GetLyricsAsync`, source "any"). `state` is `ttml` (time-synced
+  lyrics as TTML in `ttml`, possibly tens of KB, with `language`) or `static` (plain text in `text`).
+  No lyrics: 404 `{"ok":false,"songId":"…","state":"none"}` (`placeholder` and `unknown` likewise;
+  `error` is a 500). The call waits for the app up to 5 s and, like `/play`, holds up every other request meanwhile
+  (nothing is answered inside it, the `/status` too). It is refused while the agent is hung. The
+  service never sends the app's "report lyrics" call (display metrics only). Not nested ("Concurrency").
+  Whether lyrics of a song that is not in the account's storefront, or word-by-word TTML, come
+  through is not verified on the real engine yet.
 - **`/autoplay`**: the engine's autoplay (similar songs after the end of the queue). Off: the
   `autoplay` section empties and playback stops after the last queued item. Kept across
   restarts. `autoplay` in the response is read back. A service that has played nothing yet keeps the setting
@@ -216,6 +227,7 @@ Details:
 | 400 | `{"ok":false,"error":"at must be next or end"}` | `/enqueue` with another `at` |
 | 400 | `{"ok":false,"error":"id must be a numeric queueItemId"}` | `/dequeue` |
 | 400 | `{"ok":false,"error":"history must be a number"}` | `/queue` with a non-numeric `history` |
+| 400 | `{"ok":false,"error":"song must be a numeric catalogue ID"}` | `/lyrics` |
 | 400 | `{"ok":false,"error":"need id=<queueItemId>[,…] and before=<queueItemId> or after=<queueItemId>, numeric"}` | `/move` without them, with both `before` and `after`, a non-numeric or repeated ID, more than 32, or the target among the moved items |
 | 400 | `{"ok":false,"error":"before cannot be the current item (use after=)"}` | `/move` |
 | 400 | `{"ok":false,"error":"need mode=off\|tracks\|albums"}` / `"need mode=off\|all\|one"` | `/shuffle` / `/repeat` with another value |
@@ -224,13 +236,17 @@ Details:
 | 404 | `{"ok":false,"error":"item not found on the album page","pageError":false,"loadMs":10012}` | `/play`, `/enqueue`: the album page did not contain the song (or the album) within about 10 s; `pageError` is the page's own error flag |
 | 404 | `{"error":"unknown endpoint"}` | any other path (a POST, once the player is ready; a GET gets 405, a POST before then 503) |
 | 404 | `{"ok":false,"error":"queue item not found","id":"3099"}` | `/move`: an item or the target is not in the up next sections |
-| 405 | `{"error":"use POST (GET only for /status, /queue)"}` | a method other than POST (except `GET /status` and `GET /queue`) |
-| 409 | `{"ok":false,"error":"nothing playing"}` | `/enqueue` with no current item |
+| 404 | `{"ok":false,"songId":"1065973712","state":"none"}` | `/lyrics`: the song has no lyrics (`state` `none`, `placeholder` or `unknown`) |
+| 405 | `{"error":"use POST (GET only for /status, /queue, /lyrics)"}` | a method other than POST (except `GET /status`, `/queue` and `/lyrics`) |
+| 409 | `{"ok":false,"error":"nothing playing"}` | `/enqueue`, `/lyrics` with no current item (and no `song`) |
 | 409 | `{"ok":false,"error":"the current item cannot be moved"}` / `"autoplay items cannot be moved"` | `/move` |
-| 500 | `{"ok":false,"error":"reply too large"}` | `/queue` with a reply over 4 MB |
+| 500 | `{"ok":false,"error":"reply too large"}` | `/queue` or `/lyrics` with a reply over 4 MB |
+| 500 | `{"ok":false,"songId":"…","state":"error"}` | `/lyrics`: the app reports a lyrics error |
 | 500 | `{"ok":false,"hresult":"8000ffff"}` (plus the fields of the success response) | the engine returned a failure HRESULT (`/enqueue`: `80004001` when the song's context menu has no Play Next, or for `at=end` neither Add to Queue nor Play Next; another HRESULT when the move of the `at=end` fallback failed) |
-| 503 | `{"error":"player not ready"}` | any POST except `/quit` before the engine has a player |
-| 503 | `{"error":"the service is quitting"}` | any POST after `/quit` (amctl with `AM_WAIT` retries it), a POST that was waiting when `/quit` ran, or an `/enqueue` that a `/quit` overtook |
+| 503 | `{"error":"player not ready"}` | any POST except `/quit`, and `/lyrics`, before the engine has a player |
+| 503 | `{"ok":false,"error":"the agent is not responding","agentPhase":"…"}` | `/lyrics` while the agent is hung |
+| 503 | `{"ok":false,"error":"lyrics did not load within 5 s"}` | `/lyrics` |
+| 503 | `{"error":"the service is quitting"}` | any POST and `/lyrics` after `/quit` (amctl with `AM_WAIT` retries it), a POST that was waiting when `/quit` ran, or an `/enqueue` that a `/quit` overtook |
 | 503 | `{"error":"timed out waiting for the player thread"}` | the request was not handled within 60 s |
 
 ## Status
@@ -270,7 +286,8 @@ Details:
   ],
   "agentHung": false,
   "agentPhase": null,
-  "duringEnqueue": false
+  "duringEnqueue": false,
+  "rev": 482113
 }
 ```
 
@@ -291,6 +308,7 @@ Details:
 | `upNext` | array | the next items after the current one in play order, at most 5: `songId` (catalogue ID, `""` for an item the engine is still resolving), `queueItemId`, `section` (`next-added`: Play Next and Add to Queue items, `next`: the rest of the album, `autoplay`). `[]` when nothing is playing or nothing follows |
 | `agentHung` | boolean | an agent call has not returned within 5 s (playback and library calls are stuck) |
 | `agentPhase` | string or `null` | while hung: the call that is stuck, e.g. `MediaAppExecAgentCommandAsync(5045)`; `null` otherwise |
+| `rev` | integer | a counter that changes whenever any other field except `duringEnqueue` changes (the position moves while playing, so a long poll then ends at the next tick; how often the real engine's position moves is not measured); a client hands the last one back to long-poll (below). It starts at a time-based value after a restart. Its presence says that the service has `/lyrics` and the long poll |
 | `duringEnqueue` | boolean | `true` in a status answered while an `/enqueue` runs, else `false`. Its presence (either value) also says that the service answers `/pause`, `/resume` and `/volume` during an `/enqueue` ("Concurrency") |
 
 `nowPlaying` fields:
@@ -328,6 +346,23 @@ ones). A track that is not available in the requested quality stays on a lower f
 goes back to false. A UI should show something like "player engine not responding" meanwhile.
 If the agent dies, the service exits (code 4) and a UI that started it should start it again.
 
+### Long poll
+
+`GET /status?wait=<ms>&rev=<n>` answers like `GET /status`, but not before the status has changed
+from revision `n` (the `rev` of an earlier answer) or `wait` ms have passed. The client takes the
+`rev` of each answer and sends it with the next request, so it hears of a pause, a track change
+or a queue change within about 100 ms, without polling. Both parameters must be numbers, else the
+request is a plain status. `wait` is capped at 25000 (25 s): allow a bit more for the client's
+timeout. A `rev` that is not the current one (a stale one, or one of a service that has restarted) is
+answered at once, and so is every long poll beyond four waiting at once (each also holds one of the
+16 connection slots). The service looks for a change every 100 ms while a long poll waits, so
+`rev` moves with the position: about one answer a second while a track plays, none while paused
+or idle (`wait` ends them). `/quit` ends every wait at once (`"ready":false`). Not nested, not
+queued while waiting: only once the wait is over does the status take its place among the requests
+(so, as any status, it is answered inside an `/enqueue` and waits for a `/play`). While a `/play`,
+`/enqueue` or `/lyrics` runs the service does not look, so a wait then ends at its `wait`; the change is in the next
+answer. `duringEnqueue` and `rev` are not part of what is compared.
+
 ## Timing
 
 - **`/play` takes about 1-3 s** until it responds: the album page loads by deep link
@@ -340,6 +375,8 @@ If the agent dies, the service exits (code 4) and a UI that started it should st
   you asked for and `playing` is true; until then the status may still show the previous track
   or `null`.
 - `format` reads `unknown` for the first seconds of every track (see above).
+- Instead of polling, `GET /status?wait=250&rev=<last rev>` (long poll, above) gives an answer
+  when something changed and at least every 250 ms, with the same single-digit-millisecond cost.
 - Polling `/status` every 250-500 ms is fine; the status path does not leak (3000 requests in
   a row, the queue included: no growth of the service's memory) and answers in a few
   milliseconds.
@@ -404,7 +441,7 @@ them:
   `/play` (or `/stop`, `/seek`, a second `/enqueue`, ...) sent before a `/pause` runs first, after
   the `/enqueue`, and the `/pause` after it, so commands keep their order.
 
-Everything else (`/queue`, `/move`, `/shuffle`, `/repeat` included) keeps its place until the `/enqueue` ends. A status sent while one of these nested
+Everything else (`/queue`, `/lyrics`, `/move`, `/shuffle`, `/repeat` included) keeps its place until the `/enqueue` ends. A status sent while one of these nested
 commands runs waits for it (up to 0.5 s, as the command waits for the app). Statuses answered during
 an `/enqueue` have `"duringEnqueue":true`. `/seek` is not among them, as a seek can change the
 current item the `/enqueue` is adding behind. Nothing is answered during `/play`, `/next` (also with
@@ -413,6 +450,10 @@ their own pause and play must not meet a client's. A request that waits
 more than 60 s gets a 503 (it no longer runs if it had not started); one whose client has gone away still runs. Once a
 `/quit` has been handled, other POSTs get a 503. Keep requests short and
 do not poll from several timers in one client.
+
+A long poll (`GET /status` with `wait` and `rev`) waits outside this queue, in its own connection
+thread (one of the 16, at most four waiting), and joins it as an ordinary `/status` when the wait
+ends; it never holds a request up.
 
 There is one player. Several clients may read `/status`, but only one should control playback
 (see [architecture.md](architecture.md), "One player at a time").
@@ -450,6 +491,10 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   answer with the same fields and errors (`removed` counts the items asked for). The crossfade
   setting is kept and reported but, as with lossless on the engine, has **no effect**: the next
   item starts at the end of the current one, and `nowPlaying.songId` switches then.
+- `GET /lyrics` answers a canned TTML (`Mock lyrics`, language `en`) after 0.3 s for the playing
+  song or any `song`, 404 `none` for song `1` (the autoplay item), and checks like the service (400,
+  409; 503 while `/mock/hang` is on). The status has `rev` and `GET /status?wait=&rev=` is a long
+  poll: re-evaluated every 50 ms, at most 4 waiters, 25 s cap, logged once as `status long-poll in use`.
 - `/queue`, `/move`, `/shuffle` and `/repeat` check their parameters and answer as the service
   does (they stay available with `MOCK_NO_SEAMLESS`). `/queue` lists the current item, `upNext` and
   the autoplay item, with no history (`historyCount` 0). `/move` works on `upNext` only (`placed`

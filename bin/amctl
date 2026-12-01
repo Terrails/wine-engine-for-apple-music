@@ -11,10 +11,11 @@
 #        amctl crossfade on|off [seconds 1..12]   |   amctl autoplay on|off   |   amctl atmos auto|on|off
 #        amctl queue [historyCount]   |   amctl move <queueItemId[,id...]> before|after <queueItemId>
 #        amctl shuffle off|tracks|albums   |   amctl repeat off|all|one
+#        amctl lyrics [songId]   |   amctl wait <rev> [ms]   (status once its rev is not <rev> any more, 25000 ms at most)
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 . "$ROOT/bin/amd-env.sh"
 PORT=${AM_PORT:-7654}
-usage() { sed -n '6,13s/^# //p' "$(readlink -f "$0")"; exit 2; }
+usage() { sed -n '6,14s/^# //p' "$(readlink -f "$0")"; exit 2; }
 [ -n "$1" ] || usage
 WAIT=${AM_WAIT:-0}
 case "$WAIT" in ''|*[!0-9]*) echo "AM_WAIT must be whole seconds" >&2; exit 2 ;; esac
@@ -57,6 +58,8 @@ case "$1" in
     volume) call POST "/volume?v=$2" ;;
     enqueue) call POST "/enqueue?song=$2&album=$3${4:+&storefront=$4}${5:+&at=$5}" ;;
     dequeue) call POST "/dequeue${2:+?id=$2}" ;;
+    lyrics) call GET "/lyrics${2:+?song=$2}" ;;
+    wait) call GET "/status?wait=${3:-25000}&rev=$2" ;;
     queue) call GET "/queue${2:+?history=$2}" ;;
     move)
         case "$3" in before|after) ;; *) usage ;; esac
