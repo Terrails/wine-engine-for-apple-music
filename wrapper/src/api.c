@@ -23,6 +23,14 @@ static void api_result(struct sreq *r, HRESULT hr)
     snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\"}", SUCCEEDED(hr) ? "true" : "false", hr);
 }
 
+/* the answer is a JSON built on the heap: the request takes it over (or a 500 when it did not fit) */
+static void reply_json(struct sreq *r, int status, struct json *j)
+{
+    if (j->failed) { free(j->b); reply(r, 500, "{\"ok\":false,\"error\":\"reply too large\"}"); return; }
+    r->big = j->b;
+    r->status = status;
+}
+
 static int all_digits(const char *s) { for (; *s; s++) if (*s < '0' || *s > '9') return 0; return 1; }
 static const char *const section_names[] = { "", "history", "current", "next-added", "next", "autoplay" };
 static int all_lower(const char *s) { for (; *s; s++) if (*s < 'a' || *s > 'z') return 0; return 1; }
@@ -35,9 +43,9 @@ static void api_status(struct sreq *r)
     /* PlayerState's Volume can be stale while nothing plays: report the last one /volume set */
     if (!st.playing && volume_saved() >= 0) st.volume = volume_saved();
     json_init(&j, r->body, sizeof(r->body));
-    json_raw(&j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"atmos\":\"%s\",\"nowPlaying\":",
+    json_raw(&j, "{\"ready\":%s,\"signedIn\":%s,\"playing\":%s,\"paused\":%s,\"volume\":%.3f,\"quality\":\"%s\",\"atmos\":\"%s\",\"shuffle\":\"%s\",\"repeat\":\"%s\",\"nowPlaying\":",
              st.ready && !api_quit_requested ? "true" : "false", account_signed_in() ? "true" : "false", st.playing ? "true" : "false",
-             st.paused ? "true" : "false", st.volume, quality_get(), atmos_get());
+             st.paused ? "true" : "false", st.volume, quality_get(), atmos_get(), shuffle_name(st.shuffle), repeat_name(st.repeat));
     if (st.has_item)
     {
         json_raw(&j, "{\"title\":"); json_str(&j, ws(st.title));
@@ -83,6 +91,42 @@ static void api_status(struct sreq *r)
     json_raw(&j, ",\"duringEnqueue\":%s}", server_enqueue_running() ? "true" : "false");
     player_status_free(&st);
     r->status = 200;
+}
+
+struct qlist { struct json *j; UINT64 cur; int n; };
+
+static int queue_item_cb(const struct page_item *it, void *ctx)
+{
+    struct qlist *l = ctx;
+    UINT64 id = queue_item_id(it->item);
+    INT32 kind = section_kind(it->container);
+    if (!id || kind < QUEUE_HISTORY || kind > QUEUE_AUTOPLAY) return 0;
+    /* the sections follow a track change a moment later than the now-playing item (as in the status) */
+    if (kind >= QUEUE_NEXT_ADDED && id == l->cur) return 0;
+    json_raw(l->j, "%s{\"songId\":", l->n++ ? "," : ""); json_str(l->j, ws(it->adam));
+    json_raw(l->j, ",\"queueItemId\":\"%I64u\",\"section\":\"%s\",\"title\":", id, section_names[kind]); json_str(l->j, ws(it->title));
+    json_raw(l->j, "}");
+    return l->j->failed;
+}
+
+/* GET /queue[?history=<n>]: every item in play order, the last n history items first (default 0, at most 500) */
+static void api_queue(struct sreq *r)
+{
+    char h[16]; struct player_status st; struct json j; struct qlist l; UINT32 total; DWORD t0 = GetTickCount(); int hist = 0;
+    srv_param(r, "history", h, sizeof(h));
+    if (h[0] && !all_digits(h)) { reply(r, 400, "{\"ok\":false,\"error\":\"history must be a number\"}"); return; }
+    if (h[0]) hist = strlen(h) > 3 || atoi(h) > 500 ? 500 : atoi(h);
+    player_status(&st);
+    json_init_heap(&j, 16384);
+    l.j = &j; l.cur = st.has_item ? st.queue_item_id : 0; l.n = 0;
+    json_raw(&j, "{\"ok\":true,\"nowPlayingId\":\"");
+    if (l.cur) json_raw(&j, "%I64u", l.cur);
+    json_raw(&j, "\",\"items\":[");
+    total = queue_list(hist, queue_item_cb, &l);
+    json_raw(&j, "],\"historyCount\":%u}", (unsigned)total);
+    player_status_free(&st);
+    if (GetTickCount() - t0 > 50) LOG("queue: %d items in %lu ms", l.n, GetTickCount() - t0);
+    reply_json(r, 200, &j);
 }
 
 /* POST /quality?q=aac|lossless|hires */
@@ -503,6 +547,133 @@ static void api_dequeue(struct sreq *r)
     snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"removed\":%d}", SUCCEEDED(hr) ? "true" : "false", hr, n);
 }
 
+static int up_find(const struct queue_entry *up, int n, UINT64 id)
+{
+    for (int i = 0; i < n; i++) if (up[i].id == id) return i;
+    return -1;
+}
+
+static int id_listed(const UINT64 *ids, int n, UINT64 id)
+{
+    for (int i = 0; i < n; i++) if (ids[i] == id) return 1;
+    return 0;
+}
+
+/* the queue after the current item, without it (the sections still list it for a moment after a track change) */
+static int up_list(struct queue_entry *up, UINT64 cur)
+{
+    int m = queue_upcoming(up, VEC_MAX, 1), n = 0;
+    for (int i = 0; i < m; i++) if (up[i].id != cur) up[n++] = up[i];
+    return n;
+}
+
+/* POST /move?id=<qid>[,<qid>...]&before=<qid> | &after=<qid>: the call itself only moves items before another */
+static void api_move(struct sreq *r)
+{
+    static struct queue_entry up[VEC_MAX]; static UINT64 ids[32];
+    char list[512], b[24], a[24], one[24], bad[96]; const char *p, *target; int by_before, n = 0, m, pos, placed = 0, noop = 0, after_cur;
+    struct player_status st; UINT64 cur, tid; HRESULT hr = S_OK;
+    srv_param(r, "id", list, sizeof(list)); srv_param(r, "before", b, sizeof(b)); srv_param(r, "after", a, sizeof(a));
+    by_before = !!b[0];
+    target = by_before ? b : a;
+    snprintf(bad, sizeof(bad), "{\"ok\":false,\"error\":\"need id=<queueItemId>[,...] and before=<queueItemId> or after=<queueItemId>, numeric\"}");
+    if (!list[0] || (b[0] != 0) == (a[0] != 0) || !all_digits(target) || strlen(target) > 20) { reply(r, 400, bad); return; }
+    tid = _strtoui64(target, NULL, 10);
+    for (p = list; *p; )
+    {
+        size_t len = strcspn(p, ",");
+        if (!len || len > 20 || n >= (int)ARRAY_SIZE(ids)) { reply(r, 400, bad); return; }
+        memcpy(one, p, len); one[len] = 0;
+        if (!all_digits(one)) { reply(r, 400, bad); return; }
+        ids[n] = _strtoui64(one, NULL, 10);
+        for (int i = 0; i < n; i++) if (ids[i] == ids[n]) { reply(r, 400, bad); return; }
+        if (ids[n] == tid) { reply(r, 400, bad); return; }
+        n++;
+        p += len;
+        if (*p && !*++p) { reply(r, 400, bad); return; }   /* a trailing comma */
+    }
+    player_status(&st);
+    cur = st.has_item ? st.queue_item_id : 0;
+    player_status_free(&st);
+    for (int i = 0; i < n; i++)
+        if (cur && ids[i] == cur) { reply(r, 409, "{\"ok\":false,\"error\":\"the current item cannot be moved\"}"); return; }
+    if (by_before && cur && tid == cur) { reply(r, 400, "{\"ok\":false,\"error\":\"before cannot be the current item (use after=)\"}"); return; }
+    m = up_list(up, cur);
+    after_cur = !by_before && cur && tid == cur;
+    for (int i = 0; i <= n; i++)
+    {
+        UINT64 id = i < n ? ids[i] : tid;
+        if (i == n && after_cur) break;
+        if ((pos = up_find(up, m, id)) < 0)
+        {
+            snprintf(r->body, sizeof(r->body), "{\"ok\":false,\"error\":\"queue item not found\",\"id\":\"%I64u\"}", id);
+            r->status = 404; return;
+        }
+        if (up[pos].kind == QUEUE_AUTOPLAY) { reply(r, 409, "{\"ok\":false,\"error\":\"autoplay items cannot be moved\"}"); return; }
+    }
+    if (by_before) hr = queue_move_before(ids, n, tid);
+    else
+    {
+        int y = -1;   /* the first item after the target that is not being moved */
+        for (int i = (after_cur ? 0 : up_find(up, m, tid) + 1); i < m; i++)
+            if (up[i].kind != QUEUE_AUTOPLAY && !id_listed(ids, n, up[i].id)) { y = i; break; }
+        if (y >= 0) hr = queue_move_before(ids, n, up[y].id);
+        else if (after_cur)
+        {   /* every movable item is among the ids: nothing to do if they already are in that order, else the first n-1 go before the last */
+            int k = 0;
+            for (int i = 0; i < m && noop >= 0; i++)
+                if (up[i].kind != QUEUE_AUTOPLAY && (k >= n || up[i].id != ids[k++])) noop = -1;
+            if (noop >= 0) noop = 1;
+            else { noop = 0; hr = queue_move_before(ids, n - 1, ids[n - 1]); }
+        }
+        else
+        {   /* the target is the last: ids before it, then it before the first of them */
+            hr = queue_move_before(ids, n, tid);
+            if (SUCCEEDED(hr)) hr = queue_move_before(&tid, 1, ids[0]);
+        }
+    }
+    if (!noop) pump(100);
+    m = up_list(up, cur);
+    pos = up_find(up, m, ids[0]);
+    if (noop) placed = 1;
+    else if (pos >= 0 && pos + n <= m)
+    {
+        placed = 1;
+        for (int i = 0; i < n; i++) if (up[pos + i].id != ids[i]) placed = 0;
+        if (placed && by_before) placed = pos + n < m && up[pos + n].id == tid;
+        else if (placed) placed = after_cur ? pos == 0 : pos > 0 && up[pos - 1].id == tid;
+    }
+    LOG("API move id=%s %s=%s -> %08lx, placed %d", list, by_before ? "before" : "after", target, hr, placed);
+    r->status = SUCCEEDED(hr) ? 200 : 500;
+    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"moved\":%d,\"placed\":%s}",
+             SUCCEEDED(hr) ? "true" : "false", hr, noop ? 0 : n, placed ? "true" : "false");
+}
+
+/* POST /shuffle?mode=off|tracks|albums and POST /repeat?mode=off|all|one */
+static void api_mode(struct sreq *r)
+{
+    int shuffle = !strcmp(r->path, "/shuffle"), got = 0; char m[16]; void *act = NULL; HRESULT hr; struct player_status st;
+    srv_param(r, "mode", m, sizeof(m));
+    hr = shuffle ? player_set_shuffle(m, &act) : player_set_repeat(m, &act);
+    if (hr == E_INVALIDARG)
+    { reply(r, 400, shuffle ? "{\"ok\":false,\"error\":\"need mode=off|tracks|albums\"}" : "{\"ok\":false,\"error\":\"need mode=off|all|one\"}"); return; }
+    api_command(r, hr, act);   /* waits for the async action and logs the line */
+    for (int i = 0; i < 20; i++)
+    {
+        player_status(&st);
+        got = !strcmp(shuffle ? shuffle_name(st.shuffle) : repeat_name(st.repeat), m);
+        player_status_free(&st);
+        if (got || FAILED(hr)) break;
+        pump(50);
+    }
+    player_status(&st);
+    r->status = FAILED(hr) ? 500 : got ? 200 : 202;
+    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"%s\":\"%s\"%s}", SUCCEEDED(hr) ? "true" : "false", hr,
+             shuffle ? "shuffle" : "repeat", shuffle ? shuffle_name(st.shuffle) : repeat_name(st.repeat),
+             SUCCEEDED(hr) && !got ? ",\"pending\":true" : "");
+    player_status_free(&st);
+}
+
 /* POST /pause /resume /stop /previous: IPlayer methods without arguments (/next: api_next()) */
 static const struct { const char *path; int slot; } simple_cmds[] = {
     { "/resume", 12 }, { "/pause", 13 }, { "/stop", 14 }, { "/previous", 16 },
@@ -537,8 +708,9 @@ static void api_command(struct sreq *r, HRESULT hr, void *act)
 void api_handle(struct sreq *r)
 {
     void *player = get_player(), *act = NULL; char v[32]; HRESULT hr;
-    if (!strcmp(r->path, "/status") && !strcmp(r->method, "GET")) { api_status(r); return; }
-    if (strcmp(r->method, "POST")) { reply(r, 405, "{\"error\":\"use POST (GET only for /status)\"}"); return; }
+    if (!strcmp(r->method, "GET") && !strcmp(r->path, "/status")) { api_status(r); return; }
+    if (!strcmp(r->method, "GET") && !strcmp(r->path, "/queue")) { api_queue(r); return; }
+    if (strcmp(r->method, "POST")) { reply(r, 405, "{\"error\":\"use POST (GET only for /status, /queue)\"}"); return; }
     if (!strcmp(r->path, "/quit")) { api_quit_requested = 1; reply(r, 200, "{\"ok\":true}"); return; }
     /* requests queued behind a /quit must not start anything: the engine is being stopped */
     if (api_quit_requested) { reply(r, 503, "{\"error\":\"the service is quitting\"}"); return; }
@@ -558,6 +730,8 @@ void api_handle(struct sreq *r)
     else if (!strcmp(r->path, "/autoplay")) api_autoplay(r);
     else if (!strcmp(r->path, "/enqueue")) api_enqueue(r);
     else if (!strcmp(r->path, "/dequeue")) api_dequeue(r);
+    else if (!strcmp(r->path, "/move")) api_move(r);
+    else if (!strcmp(r->path, "/shuffle") || !strcmp(r->path, "/repeat")) api_mode(r);
     else if (!strcmp(r->path, "/seek"))
     {
         INT64 ticks = _atoi64(srv_param(r, "ms", v, sizeof(v))) * 10000;     /* TimeSpan: 100 ns units */

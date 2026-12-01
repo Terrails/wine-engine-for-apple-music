@@ -7,6 +7,8 @@
 //              service: no /crossfade, /enqueue, /dequeue, /autoplay and none of their status fields;
 //              POST /mock/seamless?on=0|1 switches at run time), MOCK_VOLUME (start volume, default
 //              0.05; kept across /quit and /mock/restart, as the service keeps the last /volume),
+//              MOCK_SHUFFLE=off|tracks|albums, MOCK_REPEAT=off|all|one (start values; kept across /quit and
+//              /mock/restart; shuffle has no effect, repeat one restarts the current item at its end),
 //              MOCK_READY_AFTER_MS (status ready:false and POSTs 503 "player not ready" for that long
 //              after the start), MOCK_ENQUEUE_NO_ID=1 (/enqueue answers queueItemId "" but queues the item).
 // Test controls: POST /mock/hang?call=<phase>, /mock/seamless?on=0|1, /mock/enqueue-delay?ms=<n>
@@ -25,6 +27,8 @@ const STOREFRONT = process.env.AM_STOREFRONT || 'us';
 let hung = null;   // POST /mock/hang?call=<phase> (empty: recovered): the agent watchdog's state
 let quality = 'lossless', atmos = 'auto', vol = process.env.MOCK_VOLUME ? Math.min(1, Math.max(0, +process.env.MOCK_VOLUME || 0)) : 0.05, cur = null, playing = false, paused = false, pos = 0, at = 0;
 let seamless = !process.env.MOCK_NO_SEAMLESS;
+let shuffle = ['off', 'tracks', 'albums'].includes(process.env.MOCK_SHUFFLE) ? process.env.MOCK_SHUFFLE : 'off';
+let repeat = ['off', 'all', 'one'].includes(process.env.MOCK_REPEAT) ? process.env.MOCK_REPEAT : 'off';
 let autoplay = !!process.env.MOCK_AUTOPLAY, crossfade = { on: false, seconds: 6 };
 let upNext = [], auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
 const now = () => Date.now();
@@ -41,7 +45,8 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 const start = (t) => { played = true; if (autoplayWanted !== null) { autoplay = autoplayWanted; autoplayWanted = null; } cur = t; pos = 0; at = startedAt = now(); playing = true; paused = false; auto = null; };
 const autoItem = () => (auto ??= { title: 'Unrelated Autoplay Track', dur: 180000, id: '1', artist: 'Someone', album: 'Something', qid: String(++qid) });
 function advance(why) {
-  if (seamless && upNext.length) { const n = upNext.shift(); log(why, 'into', n.title); start(n); }
+  if (repeat === 'one' && cur && why !== '/next') { log(why, 'repeat one:', cur.title); start(cur); }
+  else if (seamless && upNext.length) { const n = upNext.shift(); log(why, 'into', n.title); start(n); }
   else if (autoplay) { log(why, 'AUTOPLAY kicks in'); start(autoItem()); }
   else { log(why, '-> stopped'); playing = paused = false; pos = 0; cur = null; }
 }
@@ -66,7 +71,7 @@ async function handle(req, res) {
   if (u.pathname === '/status') {
     tick();
     const known = (now() - startedAt) * SPEED >= FORMAT_UNKNOWN_MS;
-    const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality, atmos,
+    const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality, atmos, shuffle, repeat,
       nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date,
         format: known ? 'lossless' : 'unknown', sampleRate: known ? '44.1' : '', bitDepth: known ? '16' : '', positionMs: Math.round(shown()), durationMs: cur.dur } : null,
       agentHung: !!hung, agentPhase: hung };
@@ -124,6 +129,40 @@ async function handle(req, res) {
       const removed = q.id ? +(q.id !== cur?.qid) : upNext.length;   // never the current item
       upNext = q.id ? upNext.filter((t) => t.qid !== q.id) : [];
       return send(200, { ok: true, hresult: '00000000', removed });
+    }
+    case '/queue': {   // current, next-added and the autoplay item; no history
+      if (q.history && !digits(q.history)) return send(400, { ok: false, error: 'history must be a number' });
+      const item = (t, section) => ({ songId: t.id, queueItemId: t.qid, section, title: t.title });
+      const items = cur ? [item(cur, 'current'), ...upNext.map((t) => item(t, 'next-added')), ...(autoplay ? [item(autoItem(), 'autoplay')] : [])] : [];
+      return send(200, { ok: true, nowPlayingId: cur ? cur.qid : '', items, historyCount: 0 });
+    }
+    case '/move': {   // before= or after=; only items of the next-added list can move
+      const bad = { ok: false, error: 'need id=<queueItemId>[,...] and before=<queueItemId> or after=<queueItemId>, numeric' };
+      const ids = (q.id ?? '').split(',');
+      const target = q.before ?? q.after;
+      if (!q.id || (q.before === undefined) === (q.after === undefined) || !digits(target) || target.length > 20 || ids.length > 32 || !ids.every((v) => digits(v) && v.length <= 20)
+        || new Set(ids).size !== ids.length || ids.includes(target)) return send(400, bad);
+      if (cur && ids.includes(cur.qid)) return send(409, { ok: false, error: 'the current item cannot be moved' });
+      if (q.before !== undefined && cur && target === cur.qid) return send(400, { ok: false, error: 'before cannot be the current item (use after=)' });
+      const isAuto = (id) => cur && autoplay && id === autoItem().qid;
+      for (const id of [...ids, ...(q.after !== undefined && cur && target === cur.qid ? [] : [target])]) {
+        if (isAuto(id)) return send(409, { ok: false, error: 'autoplay items cannot be moved' });
+        if (!upNext.some((t) => t.qid === id)) return send(404, { ok: false, error: 'queue item not found', id });
+      }
+      const moving = ids.map((id) => upNext.find((t) => t.qid === id));
+      const before = upNext.map((t) => t.qid).join();
+      upNext = upNext.filter((t) => !ids.includes(t.qid));
+      const at = q.after !== undefined && cur && target === cur.qid ? 0 : upNext.findIndex((t) => t.qid === target) + (q.after !== undefined ? 1 : 0);
+      upNext.splice(at, 0, ...moving);
+      const same = upNext.map((t) => t.qid).join() === before;   // the engine reports 0 only for an after=<current> that changes nothing
+      return send(200, { ok: true, hresult: '00000000', moved: same && at === 0 && q.after !== undefined ? 0 : ids.length, placed: true });
+    }
+    case '/shuffle':
+    case '/repeat': {
+      const isShuffle = u.pathname === '/shuffle', modes = isShuffle ? ['off', 'tracks', 'albums'] : ['off', 'all', 'one'];
+      if (!modes.includes(q.mode)) return send(400, { ok: false, error: `need mode=${modes.join('|')}` });
+      if (isShuffle) shuffle = q.mode; else repeat = q.mode;
+      return send(200, { ok: true, hresult: '00000000', [isShuffle ? 'shuffle' : 'repeat']: q.mode });
     }
     case '/crossfade': {
       if ((q.on !== '0' && q.on !== '1') || (q.s && !(digits(q.s) && +q.s >= 1 && +q.s <= 12)))   // s= empty: kept, as the service does

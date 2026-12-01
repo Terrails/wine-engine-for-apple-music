@@ -4,7 +4,7 @@
 #include "common.h"
 
 /* IPlayer (Player.Instance), NULL until the app has one. Slots: 6 NowPlayingItem, 7 PlayerState,
- * 8 StartOrQueueLibraryPlaybackAsync, 12 Play, 13 Pause, 14 Stop, 16 SkipPrevious, 17 SkipNext, 22 SetPositionAsync, 27 SetVolume */
+ * 8 StartOrQueueLibraryPlaybackAsync, 12 Play, 13 Pause, 14 Stop, 16 SkipPrevious, 17 SkipNext, 19 SetShuffleModeAsync, 20 SetRepeatModeAsync, 22 SetPositionAsync, 27 SetVolume */
 void *get_player(void);
 /* IPlaybackSettings (ServiceProvider.AppSettings.PlaybackSettings), or NULL */
 void *get_playback_settings(void);
@@ -49,7 +49,15 @@ struct player_status
                                     * unknown (sample_rate "") while the app reports no sample rate yet */
     INT64 position_ms, duration_ms;
     UINT64 queue_item_id;          /* PlayQueueItemID of the item, 0 if none */
+    INT32 shuffle, repeat;         /* PlayerState ShuffleMode / RepeatMode, -1 unknown (no PlayerState) */
 };
+/* "off", "tracks", "albums", "forceoff" / "off", "all", "one" ("unknown" for any other value) */
+const char *shuffle_name(INT32 m);
+const char *repeat_name(INT32 m);
+/* IPlayer.SetShuffleModeAsync / SetRepeatModeAsync from "off|tracks|albums" / "off|all|one" (forceoff is
+ * reported, never set); E_INVALIDARG for any other name. The IAsyncAction goes to *act (release it). */
+HRESULT player_set_shuffle(const char *name, void **act);
+HRESULT player_set_repeat(const char *name, void **act);
 void player_status(struct player_status *st);
 /* delete the strings player_status() returned */
 void player_status_free(struct player_status *st);

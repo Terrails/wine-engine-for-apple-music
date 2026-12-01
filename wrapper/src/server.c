@@ -40,20 +40,45 @@ const char *srv_param(const struct sreq *r, const char *name, char *buf, size_t 
     return buf;
 }
 
-void json_init(struct json *j, char *buf, size_t cap) { j->b = buf; j->n = 0; j->cap = cap; buf[0] = 0; }
+void json_init(struct json *j, char *buf, size_t cap) { j->b = buf; j->n = 0; j->cap = cap; j->grow = j->failed = 0; buf[0] = 0; }
+
+void json_init_heap(struct json *j, size_t cap)
+{
+    j->n = 0; j->cap = cap; j->grow = 1; j->failed = 0;
+    if (!(j->b = malloc(cap))) { j->failed = 1; j->cap = 0; return; }
+    j->b[0] = 0;
+}
+
+/* room for `need` bytes (with the NUL); 0 when that is over JSON_MAX or memory is short */
+static int json_grow(struct json *j, size_t need)
+{
+    size_t cap = j->cap; char *b;
+    while (cap < need) cap *= 2;
+    if (cap > JSON_MAX || !(b = realloc(j->b, cap))) { j->failed = 1; return 0; }
+    j->b = b; j->cap = cap;
+    return 1;
+}
 
 void json_raw(struct json *j, const char *fmt, ...)
 {
-    va_list ap; int n;
-    if (j->n >= j->cap - 1) return;
-    va_start(ap, fmt); n = vsnprintf(j->b + j->n, j->cap - j->n, fmt, ap); va_end(ap);
-    if (n > 0) j->n = j->n + n < j->cap ? j->n + n : j->cap - 1;
+    if (j->failed) return;
+    for (;;)
+    {
+        va_list ap; int n;
+        if (!j->grow && j->n >= j->cap - 1) return;
+        va_start(ap, fmt); n = vsnprintf(j->b + j->n, j->cap - j->n, fmt, ap); va_end(ap);
+        if (n < 0) return;
+        if (j->n + n < j->cap) { j->n += n; return; }
+        if (!j->grow) { j->n = j->cap - 1; return; }
+        j->b[j->n] = 0;
+        if (!json_grow(j, j->n + n + 1)) return;
+    }
 }
 
 void json_str(struct json *j, const char *s)
 {
     json_raw(j, "\"");
-    for (; *s && j->n + 8 < j->cap; s++)
+    for (; *s && (j->grow ? !j->failed : j->n + 8 < j->cap); s++)
     {
         unsigned char c = *s;
         if (c == '"' || c == '\\') json_raw(j, "\\%c", c);
@@ -73,7 +98,12 @@ static void srv_send(SOCKET s, int status, const char *body)
     int n = snprintf(hdr, sizeof(hdr), "HTTP/1.1 %d %s\r\nContent-Type: application/json; charset=utf-8\r\n"
                      "Content-Length: %u\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n", status, text, (unsigned)strlen(body));
     send(s, hdr, n, 0);
-    send(s, body, strlen(body), 0);
+    for (size_t left = strlen(body); left; )   /* a long body can take several sends */
+    {
+        int w = send(s, body, left > 65536 ? 65536 : (int)left, 0);
+        if (w <= 0) break;
+        body += w; left -= w;
+    }
 }
 
 #define SRV_MAX_CONN 16        /* connection threads at once; more wait in the listen backlog */
@@ -117,7 +147,7 @@ static struct sreq *srv_take_locked(int nested)
     return r;
 }
 
-static void srv_free(struct sreq *r) { CloseHandle(r->done); free(r); }
+static void srv_free(struct sreq *r) { CloseHandle(r->done); free(r->big); free(r); }
 
 /* the client closed its end while the request was waiting */
 static int srv_client_gone(SOCKET s)
@@ -232,7 +262,7 @@ static void srv_connection(struct srv_conn *c)
     srv_queue(c, r);
     if (srv_wait(s, r))
     {
-        srv_send(s, r->status, r->body);
+        srv_send(s, r->status, r->big ? r->big : r->body);
         srv_free(r);
     }
     else srv_send(s, 503, "{\"error\":\"timed out waiting for the player thread\"}");   /* or the client is gone */

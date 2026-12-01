@@ -190,8 +190,8 @@ process. Sections (`IPlayQueueSection.SectionKind`, slot 6): 1 history, 2 now pl
 Next" (Play Next and Add to Queue items), 4 the rest of the album, 5 autoplay; their items answer
 `IPlayQueueItem` (6 `PlayQueueItemID`). `IPlayQueue`: 8 `AutoPlayActive` (7 `AutoPlayEnabled`
 stays true), 12 `SetAutoPlayEnabledAsync`, 13 `PlayPlayQueueItemAsync`, 14
-`MovePlayQueueItemsAsync(IVector<UINT64>, before)` (inserts the items before the given item; the `at=end` fallback below), 15
-`DeletePlayQueueItemsAsync(IVector<UINT64>)` (`/dequeue`). The status lists the items of
+`MovePlayQueueItemsAsync(IVector<UINT64>, before)` (inserts the items before the given item; the `at=end` fallback below and `/move`, which turns `after=` into before-moves), 15
+`DeletePlayQueueItemsAsync(IVector<UINT64>)` (`/dequeue`). `GET /queue` walks every section (`queue_list()`; of the history only the last `history` items, `container_walk_tail()`) into a heap-built reply (`json_init_heap()`, `sreq.big`). The status lists the items of
 sections 3-5 (`queue_upcoming()`); with the walk the status still answers in 1-2 ms. The look-ups
 of `/play` and `/enqueue` (`queue_find()`, `queue_max_id()`) also start at section 2, so the history,
 which grows with every track, is never walked. Methods
@@ -242,7 +242,7 @@ to one that returns false.
 **Player.** `Player.Instance` (`IPlayer`): 6 NowPlayingItem, 7 PlayerState, 12 Play, 13 Pause,
 14 Stop, 16 SkipPrevious, 17 SkipNext, 19/20 shuffle/repeat mode, 22
 `SetPositionAsync(TimeSpan, bool)`, 27 SetVolume, 28 SetMute. `IPlayerState`: 21 Volume,
-24 IsPaused, 25 IsPlaying. `INowPlayingItem`: 6 Subtitle, 7 Artist, 8 Album, 11 Artwork,
+16 ShuffleMode, 18 RepeatMode, 24 IsPaused, 25 IsPlaying. `INowPlayingItem`: 6 Subtitle, 7 Artist, 8 Album, 11 Artwork,
 18 ISOReleaseDate, 19 Name, 21 Genre, 24 IsPlaceholder, 30 CurrentPosition, 31 Duration,
 38 AudioFormat, 39/40 sample rate / bit depth (strings), 45 PlayQueueItemID. For catalogue
 items Artist and Album are empty; the Subtitle reads `<artist> — <album>` and the wrapper

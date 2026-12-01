@@ -50,11 +50,12 @@ main process) and never hand the token to the page.
 
 ## Endpoints
 
-`GET` is accepted for `/status` only; everything else is `POST`.
+`GET` is accepted for `/status` and `/queue`; everything else is `POST`.
 
 | Endpoint | Parameters | Success response |
 |---|---|---|
 | `GET /status` | none | the status object (below) |
+| `GET /queue` | `history=<n>` (the last n history items, default 0, at most 500) | `{"ok":true,"nowPlayingId":"2842","items":[{"songId":"…","queueItemId":"2842","section":"current","title":"…"},…],"historyCount":37}` |
 | `POST /play` | `album=<id>` (required), `song=<id>`, `storefront=<cc>`, `queue=single`, `next=<id>` + `nextAlbum=<id>` | `{"ok":true,"hresult":"00000000","loadMs":812}` |
 | `POST /pause` | none | `{"ok":true,"hresult":"00000000"}` |
 | `POST /resume` | none | same |
@@ -68,6 +69,9 @@ main process) and never hand the token to the page.
 | `POST /crossfade` | `on=0\|1` (required), `s=<seconds 1..12>` | `{"ok":true,"hresult":"00000000","crossfade":{"on":true,"seconds":6}}` |
 | `POST /enqueue` | `song=<id>`, `album=<id>` (both required), `storefront=<cc>`, `at=next\|end` | `{"ok":true,"hresult":"00000000","queueItemId":"3099","loadMs":1163}` |
 | `POST /dequeue` | `id=<queueItemId>` | `{"ok":true,"hresult":"00000000","removed":1}` |
+| `POST /move` | `id=<queueItemId>[,<id>…]` (1..32) and `before=<queueItemId>` or `after=<queueItemId>` | `{"ok":true,"hresult":"00000000","moved":2,"placed":true}` |
+| `POST /shuffle` | `mode=off\|tracks\|albums` | `{"ok":true,"hresult":"00000000","shuffle":"tracks"}` |
+| `POST /repeat` | `mode=off\|all\|one` | `{"ok":true,"hresult":"00000000","repeat":"one"}` |
 | `POST /autoplay` | `on=0\|1` | `{"ok":true,"hresult":"00000000","autoplay":false}` |
 | `POST /quit` | none | `{"ok":true}`, then the service exits |
 
@@ -76,7 +80,9 @@ main process) and never hand the token to the page.
 answers these endpoints with `404 {"error":"unknown endpoint"}` and lacks the fields, so a
 client should feature-detect them (a 404 with that body, or `upNext` missing from the status).
 The status field `duringEnqueue` is newer still: only a service that has it answers `/pause`,
-`/resume` and `/volume` while an `/enqueue` runs (see "Concurrency").
+`/resume` and `/volume` while an `/enqueue` runs (see "Concurrency"). `/queue`, `/move`, `/shuffle`,
+`/repeat` and the status fields `shuffle` and `repeat` are newer again: a service whose status has
+`shuffle` has them all (an older one answers 404, or 405 for the GET `/queue`).
 
 Details:
 
@@ -157,6 +163,34 @@ Details:
   number of items asked to be removed. It does not touch what plays: the current item is never
   removed, also when its `id` is given (`removed` 0) or when the sections still list it as up
   next just after a track change.
+- **`/queue`**: every item of the engine's queue in play order: the last `history` history items
+  (oldest of those first; none by default, as the history grows with every track), the current
+  item, `next-added` (Play Next and Add to Queue), `next` (the rest of the album) and `autoplay`.
+  Each section lists at most 500 items. An item has `songId` (catalogue ID, `""` while the engine
+  resolves it), `queueItemId`, `section` (`history`, `current`, `next-added`, `next`, `autoplay`) and
+  `title` (`""` if the item has none). Like `upNext`, the list leaves out an item of the next
+  sections that is the playing one (the sections follow a track change a moment later than the
+  now-playing item); `nowPlayingId` (`""` when nothing plays) lets a client reconcile that.
+  `historyCount` is the number of items in the history, not the number listed. Nothing queued:
+  `items` is `[]`. It also answers before the player exists and after `/quit`. Whether the
+  history is listed oldest first (so that the tail is the latest) and what `title` holds for every
+  kind of item are not verified on the real engine yet.
+- **`/move`**: moves the items right before (`before`) or right after (`after`) another one, in the
+  given order. Only items of `next-added` and `next` can be moved or be the target; `after` may
+  also be the current item (the items go to the front of the up next list), `before` may not. The
+  app's move call inserts **before** the given item (measured); `after` is translated: the items go
+  before the first remaining item behind the target, or, when the target is the last one, in two
+  moves. `placed` says whether the queue shows the items right where asked: `false` with
+  `ok:true` means the app put them somewhere else (a move across sections is not measured). The
+  current item and autoplay items are refused. `moved` is 0 when `after=<current>` names every
+  movable item in the order they already have (nothing to do). IDs have at most 20 digits, a
+  trailing comma is refused. Both IDs come from `/queue` or `upNext`.
+- **`/shuffle`, `/repeat`**: the app's shuffle mode (`off`, `tracks`, `albums`) and repeat mode
+  (`off`, `all`, `one`) of the engine's own queue; a client that keeps its own queue (as Sidra)
+  should leave both `off`. The answer reads the mode back (waits up to 1 s): 202 with
+  `"pending":true` when the call succeeded but the mode did not show. `forceoff` appears in the
+  status (the app's own "cannot shuffle") but cannot be set. What `tracks` does to `next-added`,
+  and whether the modes survive a restart, is not measured.
 - **`/autoplay`**: the engine's autoplay (similar songs after the end of the queue). Off: the
   `autoplay` section empties and playback stops after the last queued item. Kept across
   restarts. `autoplay` in the response is read back. A service that has played nothing yet keeps the setting
@@ -181,12 +215,19 @@ Details:
 | 400 | `{"ok":false,"error":"need song=<id>&album=<id>, numeric"}` | `/enqueue` without both IDs, or before the main page has loaded |
 | 400 | `{"ok":false,"error":"at must be next or end"}` | `/enqueue` with another `at` |
 | 400 | `{"ok":false,"error":"id must be a numeric queueItemId"}` | `/dequeue` |
+| 400 | `{"ok":false,"error":"history must be a number"}` | `/queue` with a non-numeric `history` |
+| 400 | `{"ok":false,"error":"need id=<queueItemId>[,…] and before=<queueItemId> or after=<queueItemId>, numeric"}` | `/move` without them, with both `before` and `after`, a non-numeric or repeated ID, more than 32, or the target among the moved items |
+| 400 | `{"ok":false,"error":"before cannot be the current item (use after=)"}` | `/move` |
+| 400 | `{"ok":false,"error":"need mode=off\|tracks\|albums"}` / `"need mode=off\|all\|one"` | `/shuffle` / `/repeat` with another value |
 | 400 | `{"ok":false,"error":"need on=0\|1"}` | `/autoplay` |
 | 401 | `{"error":"missing or wrong token"}` | see "Authentication" |
 | 404 | `{"ok":false,"error":"item not found on the album page","pageError":false,"loadMs":10012}` | `/play`, `/enqueue`: the album page did not contain the song (or the album) within about 10 s; `pageError` is the page's own error flag |
 | 404 | `{"error":"unknown endpoint"}` | any other path (a POST, once the player is ready; a GET gets 405, a POST before then 503) |
-| 405 | `{"error":"use POST (GET only for /status)"}` | a method other than POST (except `GET /status`) |
+| 404 | `{"ok":false,"error":"queue item not found","id":"3099"}` | `/move`: an item or the target is not in the up next sections |
+| 405 | `{"error":"use POST (GET only for /status, /queue)"}` | a method other than POST (except `GET /status` and `GET /queue`) |
 | 409 | `{"ok":false,"error":"nothing playing"}` | `/enqueue` with no current item |
+| 409 | `{"ok":false,"error":"the current item cannot be moved"}` / `"autoplay items cannot be moved"` | `/move` |
+| 500 | `{"ok":false,"error":"reply too large"}` | `/queue` with a reply over 4 MB |
 | 500 | `{"ok":false,"hresult":"8000ffff"}` (plus the fields of the success response) | the engine returned a failure HRESULT (`/enqueue`: `80004001` when the song's context menu has no Play Next, or for `at=end` neither Add to Queue nor Play Next; another HRESULT when the move of the `at=end` fallback failed) |
 | 503 | `{"error":"player not ready"}` | any POST except `/quit` before the engine has a player |
 | 503 | `{"error":"the service is quitting"}` | any POST after `/quit` (amctl with `AM_WAIT` retries it), a POST that was waiting when `/quit` ran, or an `/enqueue` that a `/quit` overtook |
@@ -205,6 +246,8 @@ Details:
   "volume": 0.800,
   "quality": "lossless",
   "atmos": "auto",
+  "shuffle": "off",
+  "repeat": "off",
   "nowPlaying": {
     "title": "Song title",
     "songId": "1234567890",
@@ -241,6 +284,8 @@ Details:
 | `quality` | string | the **setting**: `aac`, `lossless`, `hires`, or `unknown` before the settings exist |
 | `nowPlaying` | object or `null` | the current item; `null` when nothing is loaded, while the item is a placeholder, or while it has no title yet (the first moments of loading) |
 | `atmos` | string | the Dolby Atmos **setting**: `auto`, `on`, `off`, or `unknown` before the settings exist |
+| `shuffle` | string | the app's shuffle mode: `off`, `tracks`, `albums`, `forceoff` (the app's own "cannot shuffle"), or `unknown` before there is a player state |
+| `repeat` | string | the app's repeat mode: `off`, `all`, `one`, or `unknown` |
 | `crossfade` | object | the crossfade **setting**: `on` (boolean), `seconds` (integer); `{"on":false,"seconds":0}` before the settings exist |
 | `autoplay` | boolean | the engine's autoplay is on (`PlayQueue.AutoPlayActive`) |
 | `upNext` | array | the next items after the current one in play order, at most 5: `songId` (catalogue ID, `""` for an item the engine is still resolving), `queueItemId`, `section` (`next-added`: Play Next and Add to Queue items, `next`: the rest of the album, `autoplay`). `[]` when nothing is playing or nothing follows |
@@ -359,7 +404,7 @@ them:
   `/play` (or `/stop`, `/seek`, a second `/enqueue`, ...) sent before a `/pause` runs first, after
   the `/enqueue`, and the `/pause` after it, so commands keep their order.
 
-Everything else keeps its place until the `/enqueue` ends. A status sent while one of these nested
+Everything else (`/queue`, `/move`, `/shuffle`, `/repeat` included) keeps its place until the `/enqueue` ends. A status sent while one of these nested
 commands runs waits for it (up to 0.5 s, as the command waits for the app). Statuses answered during
 an `/enqueue` have `"duringEnqueue":true`. `/seek` is not among them, as a seek can change the
 current item the `/enqueue` is adding behind. Nothing is answered during `/play`, `/next` (also with
@@ -405,6 +450,13 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   answer with the same fields and errors (`removed` counts the items asked for). The crossfade
   setting is kept and reported but, as with lossless on the engine, has **no effect**: the next
   item starts at the end of the current one, and `nowPlaying.songId` switches then.
+- `/queue`, `/move`, `/shuffle` and `/repeat` check their parameters and answer as the service
+  does (they stay available with `MOCK_NO_SEAMLESS`). `/queue` lists the current item, `upNext` and
+  the autoplay item, with no history (`historyCount` 0). `/move` works on `upNext` only (`placed`
+  is always `true`). The status always has `shuffle` and `repeat`, starting at `MOCK_SHUFFLE` /
+  `MOCK_REPEAT` (default `off`) and kept across `/quit` and `/mock/restart`. Shuffle has no
+  effect. Repeat `one` restarts the current item (same `queueItemId`) at its end instead of moving
+  on; a `/next` still skips it. `all` has no effect (no history).
 - `nowPlaying.positionMs` advances in steps of a second after a play, seek or resume, as the
   engine's does, and stops at `durationMs`. At the end the next queued item starts at once
   (playing throughout, as the engine's status shows a gapless transition), else the autoplay

@@ -7,6 +7,9 @@
 
 /* call cb for every item of every queue section; page_item.section is the section index */
 void queue_walk(page_item_cb cb, void *ctx, int log_sections);
+/* the same in play order, but of the history section only the last `history_max` items (it can be long);
+ * returns the history's item count */
+UINT32 queue_list(int history_max, page_item_cb cb, void *ctx);
 /* PlayQueueItemID of a queue item (0 if it is none) */
 UINT64 queue_item_id(IInspectable *item);
 /* PlayQueue.PlayPlayQueueItemAsync: jump to that item */

@@ -30,7 +30,7 @@ void page_state(void *cpage, boolean *loading, boolean *error, void **page)
     CALL1(cpage, 18, page);
 }
 
-static int items_walk_in(IUnknown *items, IUnknown *container, UINT32 si, page_item_cb cb, void *ctx);
+static int items_walk_in(IUnknown *items, IUnknown *container, UINT32 si, UINT32 first, page_item_cb cb, void *ctx);
 
 int container_walk(IUnknown *section, UINT32 si, page_item_cb cb, void *ctx, int log_sections)
 {
@@ -43,14 +43,30 @@ int container_walk(IUnknown *section, UINT32 si, page_item_cb cb, void *ctx, int
     }
     if (log_sections) LOG("section %u id='%s'", si, ws(sid));
     WindowsDeleteString(sid);
-    r = items ? items_walk_in(items, section, si, cb, ctx) : 0;
+    r = items ? items_walk_in(items, section, si, 0, cb, ctx) : 0;
     if (items) IUnknown_Release(items);
     return r;
 }
 
 int items_walk(IUnknown *items, UINT32 si, page_item_cb cb, void *ctx)
 {
-    return items_walk_in(items, NULL, si, cb, ctx);
+    return items_walk_in(items, NULL, si, 0, cb, ctx);
+}
+
+int container_walk_tail(IUnknown *section, UINT32 si, UINT32 last_n, page_item_cb cb, void *ctx, UINT32 *total)
+{
+    IUnknown *items = NULL; void *cont = NULL, *vec = NULL; UINT32 n = 0; int r = 0;
+    if (SUCCEEDED(IUnknown_QueryInterface(section, &IID_IComponentModelContainer, &cont)))
+    {
+        CALL1(cont, 6, &items);
+        IUnknown_Release((IUnknown *)cont);
+    }
+    if (items) IUnknown_QueryInterface(items, &IID_IVector_IComponentModel, &vec);
+    if (vec) { CALL1(vec, 7, &n); IUnknown_Release((IUnknown *)vec); }
+    *total = n;
+    if (items && last_n) r = items_walk_in(items, section, si, n > last_n ? n - last_n : 0, cb, ctx);
+    if (items) IUnknown_Release(items);
+    return r;
 }
 
 /* everything the walk got for one item is released after the callback (which AddRefs what it keeps) */
@@ -62,12 +78,12 @@ static void page_item_free(struct page_item *it)
     IInspectable_Release(it->item);
 }
 
-static int items_walk_in(IUnknown *items, IUnknown *container, UINT32 si, page_item_cb cb, void *ctx)
+static int items_walk_in(IUnknown *items, IUnknown *container, UINT32 si, UINT32 first, page_item_cb cb, void *ctx)
 {
     void *vec = NULL; UINT32 n = 0; int r = 0;
     if (items) IUnknown_QueryInterface(items, &IID_IVector_IComponentModel, &vec);
     if (vec) CALL1(vec, 7, &n);
-    for (UINT32 i = 0; vec && i < n && i < 500 && !r; i++)
+    for (UINT32 i = first; vec && i < n && i < first + 500 && !r; i++)
     {
         struct page_item it = { si, i, container };
         void *tc = NULL, *pa = NULL, *cdd = NULL;

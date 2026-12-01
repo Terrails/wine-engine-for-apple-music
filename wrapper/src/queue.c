@@ -25,7 +25,7 @@ static void *play_queue(void)
 }
 
 /* the walk of every section of kind min_kind or above (0: all) */
-static void queue_walk_from(page_item_cb cb, void *ctx, int log_sections, INT32 min_kind)
+static void queue_walk_ex(page_item_cb cb, void *ctx, int log_sections, INT32 min_kind, int history_max, UINT32 *history_total)
 {
     void *q = play_queue(), *vec = NULL; IUnknown *sections = NULL; UINT32 n = 0;
     if (!q) { LOG("QUEUE: no play queue"); return; }
@@ -37,7 +37,12 @@ static void queue_walk_from(page_item_cb cb, void *ctx, int log_sections, INT32 
     {
         IUnknown *sec = NULL; int stop = 0;
         ((HRESULT (WINAPI *)(void *, UINT32, void **))VT(vec)[6])(vec, si, (void **)&sec);
-        if (sec && (!min_kind || section_kind(sec) >= min_kind)) stop = container_walk(sec, si, cb, ctx, log_sections);
+        INT32 kind = sec ? section_kind(sec) : 0;
+        if (sec && (!min_kind || kind >= min_kind))
+        {
+            if (history_max >= 0 && kind == QUEUE_HISTORY) stop = container_walk_tail(sec, si, history_max, cb, ctx, history_total);
+            else stop = container_walk(sec, si, cb, ctx, log_sections);
+        }
         if (sec) IUnknown_Release(sec);
         if (stop) break;
     }
@@ -46,7 +51,19 @@ static void queue_walk_from(page_item_cb cb, void *ctx, int log_sections, INT32 
     IUnknown_Release((IUnknown *)q);
 }
 
+static void queue_walk_from(page_item_cb cb, void *ctx, int log_sections, INT32 min_kind)
+{
+    queue_walk_ex(cb, ctx, log_sections, min_kind, -1, NULL);
+}
+
 void queue_walk(page_item_cb cb, void *ctx, int log_sections) { queue_walk_from(cb, ctx, log_sections, 0); }
+
+UINT32 queue_list(int history_max, page_item_cb cb, void *ctx)
+{
+    UINT32 total = 0;
+    queue_walk_ex(cb, ctx, 0, 0, history_max, &total);
+    return total;
+}
 
 UINT64 queue_item_id(IInspectable *item)
 {

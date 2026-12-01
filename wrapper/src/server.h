@@ -11,6 +11,7 @@
  * no CORS headers and the custom header forces a preflight that is refused).
  *
  *   GET  /status                              state + now playing
+ *   GET  /queue[?history=<n>]                 every queue item
  *   POST /play?song=<id>&album=<id>[&storefront=<cc>][&queue=single][&next=<id>&nextAlbum=<id>]   play a catalogue song
  *   POST /play?album=<id>[&storefront=<cc>]             play a catalogue album
  *   POST /pause  /resume  /stop  /previous
@@ -21,6 +22,8 @@
  *   POST /crossfade?on=0|1[&s=<seconds>]       POST /autoplay?on=0|1
  *   POST /enqueue?song=<id>&album=<id>[&storefront=<cc>][&at=next|end]   Play Next / Add to Queue
  *   POST /dequeue[?id=<queueItemId>]
+ *   POST /move?id=<queueItemId>[,<id>...]&before=<queueItemId> | &after=<queueItemId>
+ *   POST /shuffle?mode=off|tracks|albums      POST /repeat?mode=off|all|one
  *   POST /quit                                shut the wrapper down
  */
 #pragma once
@@ -32,6 +35,7 @@ struct sreq
     struct sreq *next;
     char method[8], path[64], query[512];
     char body[8192];        /* response JSON */
+    char *big;              /* heap response JSON, sent instead of body when set; freed with the request */
     int status;
     HANDLE done;
     int taken, finished, abandoned;   /* hand-over between the socket thread and the main thread, under srv_cs */
@@ -50,7 +54,11 @@ int server_enqueue_running(void);
 const char *srv_param(const struct sreq *r, const char *name, char *buf, size_t size);
 
 /* building a JSON response in a fixed buffer */
-struct json { char *b; size_t n, cap; };
+struct json { char *b; size_t n, cap; int grow, failed; };
+#define JSON_MAX (4u << 20)     /* a growing JSON gets no bigger than this */
 void json_init(struct json *j, char *buf, size_t cap);
+/* the same on the heap: grows up to JSON_MAX; failed is set on OOM or at the limit (b is then NULL or incomplete;
+ * free it when done or hand it to the request's `big`) */
+void json_init_heap(struct json *j, size_t cap);
 void json_raw(struct json *j, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void json_str(struct json *j, const char *utf8);     /* a quoted, escaped string literal */

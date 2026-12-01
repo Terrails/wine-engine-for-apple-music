@@ -11,6 +11,24 @@ static const GUID IID_IPlayerState = {0xbefb99eb,0x336f,0x5199,{0x9f,0xb2,0x63,0
 static const char *const quality_names[] = { "unknown", "aac", "lossless", "hires" };
 /* AudioFormat of the playing item */
 static const char *const format_names[] = { "other", "lossless", "hires", "atmos", "spatial", "surround" };
+/* ShuffleMode and RepeatMode */
+static const char *const shuffle_names[] = { "off", "tracks", "albums", "forceoff" };
+static const char *const repeat_names[] = { "off", "all", "one" };
+
+const char *shuffle_name(INT32 m) { return m >= 0 && m < (INT32)ARRAY_SIZE(shuffle_names) ? shuffle_names[m] : "unknown"; }
+const char *repeat_name(INT32 m) { return m >= 0 && m < (INT32)ARRAY_SIZE(repeat_names) ? repeat_names[m] : "unknown"; }
+
+static HRESULT player_set_mode(int slot, const char *const *names, int count, const char *name, void **act)
+{
+    void *player = get_player();
+    for (INT32 i = 0; i < count; i++)
+        if (!strcmp(name, names[i]))
+            return player ? ((HRESULT (WINAPI *)(void *, INT32, void **))VT(player)[slot])(player, i, act) : E_FAIL;
+    return E_INVALIDARG;
+}
+
+HRESULT player_set_shuffle(const char *name, void **act) { return player_set_mode(19, shuffle_names, 3, name, act); }   /* not forceoff */
+HRESULT player_set_repeat(const char *name, void **act) { return player_set_mode(20, repeat_names, 3, name, act); }
 
 void *get_player(void)
 {
@@ -150,6 +168,7 @@ void player_status(struct player_status *st)
     boolean playing = 0, paused = 0, placeholder = 0; INT32 format = 0; INT64 pos = 0, dur = 0;
 
     memset(st, 0, sizeof(*st));
+    st->shuffle = st->repeat = -1;
     st->format = format_names[0];
     if (!player) return;
     st->ready = 1;
@@ -158,6 +177,7 @@ void player_status(struct player_status *st)
     if (state && SUCCEEDED(IUnknown_QueryInterface(state, &IID_IPlayerState, &ist)))
     {
         CALL1(ist, 25, &playing); CALL1(ist, 24, &paused); CALL1(ist, 21, &st->volume);
+        CALL1(ist, 16, &st->shuffle); CALL1(ist, 18, &st->repeat);
         st->playing = playing; st->paused = paused;
         IUnknown_Release((IUnknown *)ist);
     }

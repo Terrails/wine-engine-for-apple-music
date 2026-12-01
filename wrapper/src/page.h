@@ -22,6 +22,8 @@ void page_state(void *cpage, boolean *loading, boolean *error, void **page);
 /* call cb for every item of one section (an IComponentModelContainer, e.g. a page section or a
  * play-queue section); returns nonzero when cb stopped the walk */
 int container_walk(IUnknown *section, UINT32 si, page_item_cb cb, void *ctx, int log_sections);
+/* the same for the last `last_n` items of a section (0: none); *total gets the section's item count */
+int container_walk_tail(IUnknown *section, UINT32 si, UINT32 last_n, page_item_cb cb, void *ctx, UINT32 *total);
 /* the same for a vector of component models (IVector<IComponentModel>) */
 int items_walk(IUnknown *items, UINT32 si, page_item_cb cb, void *ctx);
 /* call cb for every item of every section of the page; log_sections: log a line per section */

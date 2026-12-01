@@ -60,7 +60,7 @@ Working:
 Crossfade works with AAC for items queued before the current one started; the app's engine
 does not crossfade lossless or hi-res ([docs/api.md](docs/api.md)).
 
-Not working or not there yet: video, push events in the API, reordering the queue, shuffle/repeat, lyrics and library
+Not working or not there yet: video, push events in the API, lyrics and library
 browsing through the API, playing a song inside a playlist's or search result's context. See
 [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
