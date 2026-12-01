@@ -15,6 +15,8 @@
 // Test controls: POST /mock/hang?call=<phase>, /mock/seamless?on=0|1, /mock/enqueue-delay?ms=<n>
 // (every /enqueue takes n ms longer), /mock/restart?ms=<n> (a service restart: the queue and the
 // current item are gone, not ready for n ms, default MOCK_READY_AFTER_MS or 5000; settings are kept).
+// POST /mock/dequeue-race?on=1: the next /dequeue that names upNext[0] (or all) loses the race once: that item becomes
+// current first, is dropped, the engine moves on, and the answer has raced:true and queueItemId.
 // Like the service it handles one request at a time (a /play holds up /status), except that while an
 // /enqueue runs it answers a GET /status or POST /quit at once, and a POST /pause, /resume or /volume
 // when no other POST is waiting ahead of it (status duringEnqueue: true meanwhile). It reports
@@ -34,7 +36,7 @@ let autoplay = !!process.env.MOCK_AUTOPLAY, crossfade = { on: false, seconds: 6 
 let upNext = [], auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
 const now = () => Date.now();
 let epoch = 0;   // bumped by /quit and /mock/restart: a /play's start still pending then is dropped
-let readyAt = now() + (+process.env.MOCK_READY_AFTER_MS || 0), enqueueDelay = 0, startedAt = 0;
+let readyAt = now() + (+process.env.MOCK_READY_AFTER_MS || 0), enqueueDelay = 0, startedAt = 0, raceDequeue = false;
 const NO_ID = !!process.env.MOCK_ENQUEUE_NO_ID;
 const FORMAT_UNKNOWN_MS = 2000;   // the app reports no format for the first seconds of a track
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -158,6 +160,14 @@ async function handle(req, res) {
     }
     case '/dequeue': {   // that item, or everything after the current one but autoplay; removed: how many were asked for
       if (q.id && !digits(q.id)) return send(400, { ok: false, error: 'id must be a numeric queueItemId' });
+      if (raceDequeue && upNext.length && (!q.id || q.id === upNext[0].qid)) {   // /mock/dequeue-race: the engine moved into upNext[0] first
+        raceDequeue = false;
+        const removed = q.id ? 1 : upNext.length;
+        advance('/dequeue race');
+        upNext = q.id ? upNext.filter((t) => t.qid !== q.id) : [];
+        advance('dropped current item');   // the agent moves on (not measured: it may stop instead)
+        return send(200, { ok: true, hresult: '00000000', removed, raced: true, queueItemId: cur ? cur.qid : '' });
+      }
       const removed = q.id ? +(q.id !== cur?.qid) : upNext.length;   // never the current item
       upNext = q.id ? upNext.filter((t) => t.qid !== q.id) : [];
       return send(200, { ok: true, hresult: '00000000', removed });
@@ -234,6 +244,7 @@ async function handle(req, res) {
       return send(200, { ok: true, hresult: '00000000', atmos });
     case '/mock/hang': hung = q.call || null; break;
     case '/mock/seamless': seamless = q.on !== '0'; if (!seamless) upNext = []; break;
+    case '/mock/dequeue-race': raceDequeue = q.on !== '0'; break;
     case '/mock/enqueue-delay': enqueueDelay = Math.max(0, +q.ms || 0); break;
     case '/mock/restart':   // a new process: nothing queued or playing, settings and volume kept
       epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; auto = null; played = false; autoplayWanted = null; hung = null;

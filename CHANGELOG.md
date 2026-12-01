@@ -67,7 +67,7 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   the old setting until something plays, then takes the new one (the service sets it again if not).
 - `/play` and `/next` take `next=<id>&nextAlbum=<id>`: that song is queued behind the new item, so the
   change into it can be crossfaded (`nextQueueItemId` or `"nextQueued":false` in the answer).
-- `/dequeue` checks the current item again right before deleting.
+- `/dequeue` checks the current item again right before deleting, and answers `raced:true` with `queueItemId` when an item it deleted became current meanwhile.
 - While nothing plays, `volume` in the status is the last value `/volume` set (the engine's own reading
   can be stale then).
 - The last `/volume` is kept across restarts (`LastVolume` in the prefix), set again at start and

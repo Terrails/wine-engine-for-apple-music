@@ -661,12 +661,24 @@ static void api_enqueue(struct sreq *r)
     }
 }
 
+static int up_find(const struct queue_entry *up, int n, UINT64 id)
+{
+    for (int i = 0; i < n; i++) if (up[i].id == id) return i;
+    return -1;
+}
+
+static int id_listed(const UINT64 *ids, int n, UINT64 id)
+{
+    for (int i = 0; i < n; i++) if (ids[i] == id) return 1;
+    return 0;
+}
+
 /* POST /dequeue[?id=<queueItemId>]: that item, or everything after the current one except autoplay.
  * Never the current item: the sections still list it as up next for a moment after a track change */
 static void api_dequeue(struct sreq *r)
 {
     static struct queue_entry up[VEC_MAX]; static UINT64 ids[VEC_MAX];
-    char id[32]; struct player_status st; UINT64 cur; int n = 0; HRESULT hr;
+    char id[32], rid[24]; struct player_status st; UINT64 cur, now, head = 0; int n = 0, raced; HRESULT hr;
     srv_param(r, "id", id, sizeof(id));
     if (id[0] && !all_digits(id)) { reply(r, 400, "{\"ok\":false,\"error\":\"id must be a numeric queueItemId\"}"); return; }
     player_status(&st);
@@ -679,28 +691,27 @@ static void api_dequeue(struct sreq *r)
         for (int i = 0; i < m; i++) if (up[i].id != cur) ids[n++] = up[i].id;
     }
     /* the list was read after the current item; look again right before deleting, as the agent can
-     * move on to the next item between the two (nothing here pumps, but its calls can dispatch) */
+     * move on to the next item between the two. Pump first so that its callbacks reach the model.
+     * Some window remains (nothing locks the two processes), so an item that became current
+     * meanwhile is reported as raced */
+    pump(10);
     player_status(&st);
     cur = st.has_item ? st.queue_item_id : 0;
     player_status_free(&st);
     for (int i = 0; i < n; i++) if (ids[i] == cur) ids[i--] = ids[--n];
+    if (n) { struct queue_entry h[2]; int m = queue_upcoming(h, 2, 1); for (int i = 0; i < m; i++) if (h[i].id != cur) { head = h[i].id; break; } }
     hr = queue_delete(ids, n);
     pump(100);
-    LOG("API dequeue id=%s: %d item(s) -> %08lx", id[0] ? id : "(all upcoming)", n, hr);
+    player_status(&st);
+    now = st.has_item ? st.queue_item_id : 0;
+    player_status_free(&st);
+    raced = n && now != cur && (id_listed(ids, n, now) || id_listed(ids, n, head));
+    LOG("API dequeue id=%s: %d item(s) -> %08lx%s", id[0] ? id : "(all upcoming)", n, hr, raced ? " (raced: the current item changed meanwhile)" : "");
     r->status = SUCCEEDED(hr) ? 200 : 500;
-    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"removed\":%d}", SUCCEEDED(hr) ? "true" : "false", hr, n);
-}
-
-static int up_find(const struct queue_entry *up, int n, UINT64 id)
-{
-    for (int i = 0; i < n; i++) if (up[i].id == id) return i;
-    return -1;
-}
-
-static int id_listed(const UINT64 *ids, int n, UINT64 id)
-{
-    for (int i = 0; i < n; i++) if (ids[i] == id) return 1;
-    return 0;
+    rid[0] = 0;
+    if (raced && now) snprintf(rid, sizeof(rid), "%I64u", now);
+    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"removed\":%d%s%s%s}", SUCCEEDED(hr) ? "true" : "false", hr, n,
+             raced ? ",\"raced\":true,\"queueItemId\":\"" : "", rid, raced ? "\"" : "");
 }
 
 /* the queue after the current item, without it (the sections still list it for a moment after a track change) */

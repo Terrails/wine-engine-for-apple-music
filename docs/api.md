@@ -164,7 +164,11 @@ Details:
   one in the `next-added` and `next` sections (not autoplay, not history). `removed` is the
   number of items asked to be removed. It does not touch what plays: the current item is never
   removed, also when its `id` is given (`removed` 0) or when the sections still list it as up
-  next just after a track change.
+  next just after a track change. The app switches tracks in another process, so an item can
+  become current between the last check and the delete (a window of probably some tens of ms,
+  not measured). The answer then has `"raced":true` and `queueItemId` (the item playing after
+  the delete, `""` if none): the app dropped its current item, and what it does then (move on or
+  stop) is not measured. Clients should check `nowPlaying` after such an answer.
 - **`/queue`**: every item of the engine's queue in play order: the last `history` history items
   (oldest of those first; none by default, as the history grows with every track), the current
   item, `next-added` (Play Next and Add to Queue), `next` (the rest of the album) and `autoplay`.
@@ -501,7 +505,9 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   before earlier ones. With `at=end` it goes last. `MOCK_ENQUEUE_NO_ID=1` makes it answer
   `queueItemId` `""` (as the service does when the item did not show up in time) while it still
   queues the item. `POST /mock/enqueue-delay?ms=<n>` makes every `/enqueue` take `n` ms longer
-  (`loadMs` too), for testing what a client does during a slow one.
+  (`loadMs` too), for testing what a client does during a slow one. `POST /mock/dequeue-race?on=1`
+  makes the next `/dequeue` of `upNext[0]` (or of everything) lose the race once: that item becomes
+  current first, then the engine moves on, and the answer has `raced:true` and `queueItemId`.
 - `/dequeue`, `/crossfade` and `/autoplay` take and check the parameters of the service and
   answer with the same fields and errors (`removed` counts the items asked for). The crossfade
   setting is kept and reported but, as with lossless on the engine, has **no effect**: the next
