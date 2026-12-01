@@ -417,6 +417,44 @@ static void api_next(struct sreq *r, void *player)
         !o.switched ? "no new item" : o.pos > 0 ? "started" : "still", o.pos, o.ms, o.kicks);
 }
 
+/* After a /play without next=: /play only posts the play action, the agent starts the item some
+ * 5-400 ms later, and a Pause that reaches it before is lost (nothing to pause yet, or the player
+ * being switched away from) or leaves an item at 0 ms without its FairPlay lease. So wait until the
+ * song (`want` is its queue item when known, else `song`; with neither, any new item) is the current
+ * item and plays off 0 ms, and pause and play it once if it sits at 0 ms. If the player goes on to a
+ * later item first (the app skips a song whose lease request fails), jump back to the song once.
+ * Never jump while the current item is an earlier one than `want`: right after play_in_album's
+ * jump the album's first track is still current, and a second jump left the player at 0 ms. */
+static void wait_song_started(void *player, UINT64 before, const char *song, UINT64 want)
+{
+    DWORD t0 = GetTickCount(), seen_at = 0; UINT64 sid = want; int jumped = 0, kicked = 0; INT64 pos = 0; UINT64 cur = 0;
+    WCHAR wsong[32];
+    MultiByteToWideChar(CP_UTF8, 0, song, -1, wsong, ARRAY_SIZE(wsong));
+    while (GetTickCount() - t0 < 2 * START_SWITCH_MS)
+    {
+        struct player_status st; int is_song, playing;
+        player_status(&st);
+        cur = st.has_item ? st.queue_item_id : 0; pos = st.position_ms; playing = st.playing;
+        is_song = cur && cur != before && (want ? cur == want : song[0] ? !wcscmp(wz(st.song_id), wsong) : 1);
+        player_status_free(&st);
+        if (is_song)
+        {
+            sid = cur;
+            if (!seen_at) seen_at = GetTickCount();
+            if (pos > 0) break;
+            if (playing && !kicked && GetTickCount() - seen_at >= START_MOVE_MS)
+            { LOG("API play: item %I64u playing at 0 ms, pause and play", cur); pause_play(player); kicked = 1; seen_at = GetTickCount(); }
+        }
+        else if (cur && cur != before && sid && !jumped && (seen_at || cur > sid))   /* a later item: the song was skipped */
+        {
+            LOG("API play: the player went on to item %I64u instead of %I64u, jumping back", cur, sid);
+            queue_play_item(sid); jumped = 1;
+        }
+        pump(20);
+    }
+    LOG("API play: song %s item %I64u (current %I64u) at %I64d ms after %lu ms%s", song, sid, cur, pos, GetTickCount() - t0, jumped ? ", jumped back" : "");
+}
+
 /* POST /play?song=<id>&album=<id>[&storefront=<cc>][&queue=single] or /play?album=<id>[&storefront=<cc>]
  * A song is played in its album (the album queued, starting at the song) unless queue=single.
  * &next=<song>&nextAlbum=<album>: that song is also queued as Play Next before the played one goes on,
@@ -458,6 +496,7 @@ static void api_play(struct sreq *r)
         }
         else LOG("API play next=%s: the played item did not show up in %d ms, not queued", next, START_SWITCH_MS);
     }
+    if (!with_next && res.found && SUCCEEDED(res.hr)) wait_song_started(player, before, song, res.queue_item_id);
     if (!res.found && SUCCEEDED(res.hr))
     {
         r->status = 404;

@@ -373,15 +373,22 @@ answer. `duringEnqueue` and `rev` are not part of what is compared.
 
 ## Timing
 
-- **`/play` takes about 1-3 s** until it responds: the album page loads by deep link
+- **`/play` takes about 1-4 s** until it responds: the album page loads by deep link
   (typically 0.4-0.8 s), then the play action runs and, for a song in its album, the queue
   jump follows 0.3-0.6 s later. About one play in a dozen needs a second navigation and takes
   3.5 s or more. The worst case is about 15 s (up to 10 s for the page, up to 5 s for the
   album to reach the queue). Use a client timeout of more than 60 s (the server's own limit)
   for `/play`.
-- Sound starts shortly after the response. Poll `/status` until `nowPlaying.songId` is the song
-  you asked for and `playing` is true; until then the status may still show the previous track
-  or `null`.
+- Without `next=`, `/play` answers once the song plays (position above 0 ms), so a `/pause` sent
+  right after the answer is not lost: AAC about 0.2-0.7 s after the page work, lossless and
+  hi-res 1.0-1.6 s. Posting the play action does not wait for the agent, which starts the item
+  5-400 ms later; a pause before that went to the old state and the song played anyway. A song
+  that sits at 0 ms for 1.5 s is paused and played once. The app skips a song whose FairPlay
+  lease request fails (seen twice, cause unknown); `/play` then jumps back to the song once
+  (`amd.log`: "jumping back").
+- With `next=`, the answer comes when the song has been queued behind and started. Poll `/status`
+  until `nowPlaying.songId` is the song you asked for and `playing` is true; until then the status
+  may still show the previous track or `null`.
 - `format` reads `unknown` for the first seconds of every track (see above).
 - Instead of polling, `GET /status?wait=250&rev=<last rev>` (long poll, above) gives an answer
   when something changed and at least every 250 ms, with the same single-digit-millisecond cost.

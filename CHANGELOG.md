@@ -43,6 +43,9 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   Atmos version play on the app's CoreMedia player (no crossfade) unless it is `off`; `bin/amctl atmos`.
 - `/seek` waits (1.5 s at most) for a track that was just started to leave 0 ms: a seek sent right
   after a `/play` was answered and lost.
+- `/play` without `next=` answers once the song plays: a `/pause` right after the answer used to be
+  lost (the agent starts the item after the action is posted). A song stuck at 0 ms is paused and
+  played once; if the app skipped it (failed FairPlay lease), `/play` jumps back to it once.
 - `/play` with `next=` pauses only once the song plays: a pause before its playback licence came made
   the player go on to the next song (seen once on a fresh start).
 - `GET /status` and `POST /quit` are answered while an `/enqueue` runs (which then stops waiting), and

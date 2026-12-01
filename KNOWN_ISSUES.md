@@ -90,6 +90,15 @@ moment, and allow for a slow answer from the other requests meanwhile. The Sidra
 pause, resume and volume past its own command queue while only an `/enqueue` is in flight, when the
 status has `duringEnqueue`.
 
+### The app can skip a song whose FairPlay lease request fails
+
+Seen twice (a fresh start with AAC; and once with a song played after a quality switch, not
+reproduced in 21 tries): the agent logs `lease request error` for the song and goes on to the next
+item, so the wrong song plays (or an autoplay item sits at 0 ms). The cause of the failed request is
+unknown. `/play` without `next=` notices that the player went on to a later item and jumps back to
+the song once (`amd.log`: "jumping back"), and pauses and plays a song stuck at 0 ms. Keep `amd.log`
+(`AM_AGENT_OSLOG=play`) if it happens anyway.
+
 ### Audio clicks in long sessions are not ruled out
 
 Short dropouts (a click and a moment of silence) may still occur in long listening sessions; this
