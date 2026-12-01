@@ -176,7 +176,7 @@ static void api_queue(struct sreq *r)
  * Waits for the app's lyrics call (5 s at most), during which nothing else is answered. */
 static void api_lyrics(struct sreq *r)
 {
-    char given[24], song[24]; struct player_status st; struct lyrics ly; struct json j; HRESULT hr; HSTRING phase;
+    char given[24], song[24]; struct player_status st; struct lyrics ly; struct json j; HRESULT hr; HSTRING phase; int has_item;
     DWORD t0 = GetTickCount(); const char *state = "none";
     srv_param(r, "song", given, sizeof(given));
     if (given[0] && (!all_digits(given) || strlen(given) > 20))
@@ -194,9 +194,10 @@ static void api_lyrics(struct sreq *r)
         return;
     }
     player_status(&st);
+    has_item = st.has_item;
     lstrcpynA(song, given[0] ? given : st.has_item ? ws(st.song_id) : "", sizeof(song));
     player_status_free(&st);
-    if (!given[0] && !st.has_item) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
+    if (!given[0] && !has_item) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
     hr = lyrics_get(given, &ly);
     if (hr == S_FALSE) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
     if (FAILED(hr) || ly.st == 3)
