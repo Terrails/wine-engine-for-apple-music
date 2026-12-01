@@ -422,12 +422,13 @@ static void api_next(struct sreq *r, void *player)
  * being switched away from) or leaves an item at 0 ms without its FairPlay lease. So wait until the
  * song (`want` is its queue item when known, else `song`; with neither, any new item) is the current
  * item and plays off 0 ms, and pause and play it once if it sits at 0 ms. If the player goes on to a
- * later item first (the app skips a song whose lease request fails), jump back to the song once.
- * Never jump while the current item is an earlier one than `want`: right after play_in_album's
- * jump the album's first track is still current, and a second jump left the player at 0 ms. */
-static void wait_song_started(void *player, UINT64 before, const char *song, UINT64 want)
+ * later item first (the app skips a song whose lease request fails), give up at once: a jump back
+ * never worked (the app has removed the skipped item, 0 of 5). Returns 1 if the song plays, else 0.
+ * A later item counts as a skip only when the song was seen, or its ID is above `want`: right after
+ * play_in_album's jump the album's first track is still current. */
+static int wait_song_started(void *player, UINT64 before, const char *song, UINT64 want)
 {
-    DWORD t0 = GetTickCount(), seen_at = 0; UINT64 sid = want; int jumped = 0, kicked = 0; INT64 pos = 0; UINT64 cur = 0;
+    DWORD t0 = GetTickCount(), seen_at = 0; UINT64 sid = want; int skipped = 0, kicked = 0, ok = 0; INT64 pos = 0; UINT64 cur = 0;
     WCHAR wsong[32];
     MultiByteToWideChar(CP_UTF8, 0, song, -1, wsong, ARRAY_SIZE(wsong));
     while (GetTickCount() - t0 < 2 * START_SWITCH_MS)
@@ -441,18 +442,19 @@ static void wait_song_started(void *player, UINT64 before, const char *song, UIN
         {
             sid = cur;
             if (!seen_at) seen_at = GetTickCount();
-            if (pos > 0) break;
+            if (pos > 0) { ok = 1; break; }
             if (playing && !kicked && GetTickCount() - seen_at >= START_MOVE_MS)
             { LOG("API play: item %I64u playing at 0 ms, pause and play", cur); pause_play(player); kicked = 1; seen_at = GetTickCount(); }
         }
-        else if (cur && cur != before && sid && !jumped && (seen_at || cur > sid))   /* a later item: the song was skipped */
+        else if (cur && cur != before && sid && (seen_at || cur > sid))   /* a later item: the song was skipped */
         {
-            LOG("API play: the player went on to item %I64u instead of %I64u, jumping back", cur, sid);
-            queue_play_item(sid); jumped = 1;
+            LOG("API play: the player went on to item %I64u instead of %I64u", cur, sid);
+            skipped = 1; break;
         }
         pump(20);
     }
-    LOG("API play: song %s item %I64u (current %I64u) at %I64d ms after %lu ms%s", song, sid, cur, pos, GetTickCount() - t0, jumped ? ", jumped back" : "");
+    LOG("API play: song %s item %I64u (current %I64u) at %I64d ms after %lu ms%s", song, sid, cur, pos, GetTickCount() - t0, skipped ? ", skipped by the app" : ok ? "" : ", did not start");
+    return ok;
 }
 
 /* POST /play?song=<id>&album=<id>[&storefront=<cc>][&queue=single] or /play?album=<id>[&storefront=<cc>]
@@ -465,7 +467,7 @@ static void wait_song_started(void *player, UINT64 before, const char *song, UIN
 static void api_play(struct sreq *r)
 {
     char song[32], album[32], cc[8], queue[16], next[32], next_album[32], nid[24] = "";
-    int queued = 0;
+    int queued = 0, started = 1;
     struct play_request req; struct play_result res;
     struct started o = { 0 };
     void *player = get_player(); UINT64 before; int with_next;
@@ -496,7 +498,7 @@ static void api_play(struct sreq *r)
         }
         else LOG("API play next=%s: the played item did not show up in %d ms, not queued", next, START_SWITCH_MS);
     }
-    if (!with_next && res.found && SUCCEEDED(res.hr)) wait_song_started(player, before, song, res.queue_item_id);
+    if (!with_next && res.found && SUCCEEDED(res.hr)) started = wait_song_started(player, before, song, res.queue_item_id);
     if (!res.found && SUCCEEDED(res.hr))
     {
         r->status = 404;
@@ -506,7 +508,8 @@ static void api_play(struct sreq *r)
     }
     if (with_next) { next_reply(r, res.hr, res.ms, queued, nid); return; }
     r->status = SUCCEEDED(res.hr) ? 200 : 500;
-    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu}", SUCCEEDED(res.hr) ? "true" : "false", res.hr, res.ms);
+    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu%s}", SUCCEEDED(res.hr) ? "true" : "false", res.hr, res.ms,
+             started ? "" : ",\"started\":false");
 }
 
 /* POST /crossfade?on=0|1[&s=<seconds 1..12>] */
@@ -705,7 +708,7 @@ static void api_dequeue(struct sreq *r)
     player_status(&st);
     now = st.has_item ? st.queue_item_id : 0;
     player_status_free(&st);
-    raced = n && now != cur && (id_listed(ids, n, now) || id_listed(ids, n, head));
+    raced = n && now != cur && (id_listed(ids, n, now) || (!now && id_listed(ids, n, head)));
     LOG("API dequeue id=%s: %d item(s) -> %08lx%s", id[0] ? id : "(all upcoming)", n, hr, raced ? " (raced: the current item changed meanwhile)" : "");
     r->status = SUCCEEDED(hr) ? 200 : 500;
     rid[0] = 0;

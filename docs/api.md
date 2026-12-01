@@ -96,6 +96,8 @@ Details:
     ...). Default: the service's `AM_STOREFRONT`, else `us`. A value that is not all
     lowercase letters is replaced by `us`.
   - `loadMs`: milliseconds until playback was requested.
+  - `started`: only `false`, when the song did not play (the app skipped it, or it did not start
+    in 6 s); play it again.
   - `next` and `nextAlbum` (both numeric, only with a `song`): a song to queue right behind the
     played one ("Play Next", as `/enqueue`), so that its change into it can be crossfaded: the agent
     decides about a crossfade when it starts a track, and a song queued later only counts after a
@@ -167,8 +169,8 @@ Details:
   next just after a track change. The app switches tracks in another process, so an item can
   become current between the last check and the delete (a window of probably some tens of ms,
   not measured). The answer then has `"raced":true` and `queueItemId` (the item playing after
-  the delete, `""` if none): the app dropped its current item, and what it does then (move on or
-  stop) is not measured. Clients should check `nowPlaying` after such an answer.
+  the delete, `""` if none): the app dropped its current item and then stops (measured 12 of 12:
+  nothing plays), so the client has to `/play` again.
 - **`/queue`**: every item of the engine's queue in play order: the last `history` history items
   (oldest of those first; none by default, as the history grows with every track), the current
   item, `next-added` (Play Next and Add to Queue), `next` (the rest of the album) and `autoplay`.
@@ -189,8 +191,10 @@ Details:
   moves. `placed` says whether the queue shows the items right where asked: `false` with
   `ok:true` means the app put them somewhere else. Across sections, measured once: a `next-added` item
   moved before the first `next` item landed right there and stayed `next-added`; a `next` item moved
-  into `next-added`, or a `next-added` item moved between two `next` items, is not measured. The current item and autoplay items are refused. `moved` is 0 when `after=<current>` names every
-  movable item in the order they already have (nothing to do). IDs have at most 20 digits, a
+  before the first `next-added` item landed there (`placed:true`) and became `next-added`; a `next-added`
+  item moved before the 3rd `next` item landed there (`placed:true`), and the `next` items in front of
+  it were relabelled `next-added`. The current item and autoplay items are refused. `moved` is 0
+  when `after=<current>` names every movable item in the order they already have (nothing to do). IDs have at most 20 digits, a
   trailing comma is refused. Both IDs come from `/queue` or `upNext`. The app applies a move about
   150 ms after its call returns, so the answer waits for the queue to show it (up to 1 s). `/status`
   `upNext` can still lag by up to ~1-2 s after a `/move`.
@@ -381,16 +385,17 @@ answer. `duringEnqueue` and `rev` are not part of what is compared.
 - **`/play` takes about 1-4 s** until it responds: the album page loads by deep link
   (typically 0.4-0.8 s), then the play action runs and, for a song in its album, the queue
   jump follows 0.3-0.6 s later. About one play in a dozen needs a second navigation and takes
-  3.5 s or more. The worst case is about 15 s (up to 10 s for the page, up to 5 s for the
-  album to reach the queue). Use a client timeout of more than 60 s (the server's own limit)
-  for `/play`.
+  3.5 s or more. The worst case is about 21 s (up to 10 s for the page, up to 5 s for the
+  album to reach the queue, up to 6 s for the song to start). Use a client timeout of more than
+  60 s (the server's own limit) for `/play`.
 - Without `next=`, `/play` answers once the song plays (position above 0 ms), so a `/pause` sent
   right after the answer is not lost: AAC about 0.2-0.7 s after the page work, lossless and
   hi-res 1.0-1.6 s. Posting the play action does not wait for the agent, which starts the item
   5-400 ms later; a pause before that went to the old state and the song played anyway. A song
   that sits at 0 ms for 1.5 s is paused and played once. The app skips a song whose FairPlay
-  lease request fails (seen twice, cause unknown); `/play` then jumps back to the song once
-  (`amd.log`: "jumping back").
+  lease request fails (3 of 8 with AAC `queue=single` right after `/stop`, cause unknown); `/play`
+  then answers at once with `"started":false` and another song plays: play the song again (a
+  jump back does not work, the app removes the item).
 - With `next=`, the answer comes when the song has been queued behind and started. Poll `/status`
   until `nowPlaying.songId` is the song you asked for and `playing` is true; until then the status
   may still show the previous track or `null`.
@@ -508,7 +513,8 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   queues the item. `POST /mock/enqueue-delay?ms=<n>` makes every `/enqueue` take `n` ms longer
   (`loadMs` too), for testing what a client does during a slow one. `POST /mock/dequeue-race?on=1`
   makes the next `/dequeue` of `upNext[0]` (or of everything) lose the race once: that item becomes
-  current first, then the engine moves on, and the answer has `raced:true` and `queueItemId`.
+  current first, then the engine stops (as the real one does), and the answer has `raced:true` and
+  `queueItemId` `""`.
 - `/dequeue`, `/crossfade` and `/autoplay` take and check the parameters of the service and
   answer with the same fields and errors (`removed` counts the items asked for). The crossfade
   setting is kept and reported but, as with lossless on the engine, has **no effect**: the next

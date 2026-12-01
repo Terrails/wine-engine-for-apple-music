@@ -45,7 +45,8 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   after a `/play` was answered and lost.
 - `/play` without `next=` answers once the song plays: a `/pause` right after the answer used to be
   lost (the agent starts the item after the action is posted). A song stuck at 0 ms is paused and
-  played once; if the app skipped it (failed FairPlay lease), `/play` jumps back to it once.
+  played once; if the app skipped it (failed FairPlay lease), `/play` answers at once with
+  `"started":false` (a jump back to the skipped item never worked: the app removes it).
 - `/play` with `next=` pauses only once the song plays: a pause before its playback licence came made
   the player go on to the next song (seen once on a fresh start).
 - `GET /status` and `POST /quit` are answered while an `/enqueue` runs (which then stops waiting), and
@@ -67,7 +68,8 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   the old setting until something plays, then takes the new one (the service sets it again if not).
 - `/play` and `/next` take `next=<id>&nextAlbum=<id>`: that song is queued behind the new item, so the
   change into it can be crossfaded (`nextQueueItemId` or `"nextQueued":false` in the answer).
-- `/dequeue` checks the current item again right before deleting, and answers `raced:true` with `queueItemId` when an item it deleted became current meanwhile.
+- `/dequeue` checks the current item again right before deleting, and answers `raced:true` with
+  `queueItemId` when an item it deleted became current meanwhile and the agent stopped.
 - While nothing plays, `volume` in the status is the last value `/volume` set (the engine's own reading
   can be stale then).
 - The last `/volume` is kept across restarts (`LastVolume` in the prefix), set again at start and

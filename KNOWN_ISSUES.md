@@ -92,12 +92,14 @@ status has `duringEnqueue`.
 
 ### The app can skip a song whose FairPlay lease request fails
 
-Seen twice (a fresh start with AAC; and once with a song played after a quality switch, not
-reproduced in 21 tries): the agent logs `lease request error` for the song and goes on to the next
-item, so the wrong song plays (or an autoplay item sits at 0 ms). The cause of the failed request is
-unknown. `/play` without `next=` notices that the player went on to a later item and jumps back to
-the song once (`amd.log`: "jumping back"), and pauses and plays a song stuck at 0 ms. Keep `amd.log`
-(`AM_AGENT_OSLOG=play`) if it happens anyway.
+The agent logs `lease request error` for the song and goes on to the next item, so the wrong song
+plays (or an autoplay item sits at 0 ms). Measured: AAC with `queue=single` right after `/stop`, 3 of
+8 plays (3 of 12 before the wait for the song); once on a fresh first play. Lossless and AAC in album
+mode: 0 of 6. The cause of the failed request is unknown. `/play` without `next=` notices that the
+player went on to a later item and answers at once with `"started":false`; the client has to play
+the song again. A jump back to the skipped item does not work (the app has removed it, 0 of 5), so
+the engine no longer tries. A song stuck at 0 ms is paused and played once. Keep `amd.log`
+(`AM_AGENT_OSLOG=play`) if it happens.
 
 ### Audio clicks in long sessions are not ruled out
 

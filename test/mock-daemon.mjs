@@ -16,7 +16,7 @@
 // (every /enqueue takes n ms longer), /mock/restart?ms=<n> (a service restart: the queue and the
 // current item are gone, not ready for n ms, default MOCK_READY_AFTER_MS or 5000; settings are kept).
 // POST /mock/dequeue-race?on=1: the next /dequeue that names upNext[0] (or all) loses the race once: that item becomes
-// current first, is dropped, the engine moves on, and the answer has raced:true and queueItemId.
+// current first, is dropped, the engine stops (as the real one does), and the answer has raced:true and queueItemId "".
 // Like the service it handles one request at a time (a /play holds up /status), except that while an
 // /enqueue runs it answers a GET /status or POST /quit at once, and a POST /pause, /resume or /volume
 // when no other POST is waiting ahead of it (status duringEnqueue: true meanwhile). It reports
@@ -165,8 +165,8 @@ async function handle(req, res) {
         const removed = q.id ? 1 : upNext.length;
         advance('/dequeue race');
         upNext = q.id ? upNext.filter((t) => t.qid !== q.id) : [];
-        advance('dropped current item');   // the agent moves on (not measured: it may stop instead)
-        return send(200, { ok: true, hresult: '00000000', removed, raced: true, queueItemId: cur ? cur.qid : '' });
+        cur = null; playing = paused = false; pos = 0; auto = null;   // the agent stops when its current item is dropped (real engine, 12 of 12)
+        return send(200, { ok: true, hresult: '00000000', removed, raced: true, queueItemId: '' });
       }
       const removed = q.id ? +(q.id !== cur?.qid) : upNext.length;   // never the current item
       upNext = q.id ? upNext.filter((t) => t.qid !== q.id) : [];
