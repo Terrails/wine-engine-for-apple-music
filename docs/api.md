@@ -96,8 +96,10 @@ Details:
     ...). Default: the service's `AM_STOREFRONT`, else `us`. A value that is not all
     lowercase letters is replaced by `us`.
   - `loadMs`: milliseconds until playback was requested.
-  - `started`: only `false`, when the song did not play (the app skipped it, or it did not start
-    in 6 s); play it again.
+  - `retried`: `true` when the app skipped the song and the engine played it again once
+    (inside the same request). `started`: only `false`, when the final attempt did not play
+    (skipped twice, or not started in time); after a skip the wrong song is left paused. Both
+    also apply with `next=`.
   - `next` and `nextAlbum` (both numeric, only with a `song`): a song to queue right behind the
     played one ("Play Next", as `/enqueue`), so that its change into it can be crossfaded: the agent
     decides about a crossfade when it starts a track, and a song queued later only counts after a
@@ -393,9 +395,9 @@ answer. `duringEnqueue` and `rev` are not part of what is compared.
   hi-res 1.0-1.6 s. Posting the play action does not wait for the agent, which starts the item
   5-400 ms later; a pause before that went to the old state and the song played anyway. A song
   that sits at 0 ms for 1.5 s is paused and played once. The app skips a song whose FairPlay
-  lease request fails (3 of 8 with AAC `queue=single` right after `/stop`, cause unknown); `/play`
-  then answers at once with `"started":false` and another song plays: play the song again (a
-  jump back does not work, the app removes the item).
+  lease request fails (3 of 8 with AAC `queue=single` right after `/stop`, cause unknown; a jump
+  back does not work, the app removes the item). The engine then plays the skipped song again
+  once (about 1-2 s more, `"retried":true`). A client may try once more on `"started":false`.
 - With `next=`, the answer comes when the song has been queued behind and started. Poll `/status`
   until `nowPlaying.songId` is the song you asked for and `playing` is true; until then the status
   may still show the previous track or `null`.
@@ -514,7 +516,12 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   (`loadMs` too), for testing what a client does during a slow one. `POST /mock/dequeue-race?on=1`
   makes the next `/dequeue` of `upNext[0]` (or of everything) lose the race once: that item becomes
   current first, then the engine stops (as the real one does), and the answer has `raced:true` and
-  `queueItemId` `""`.
+  `queueItemId` `""`. `POST /mock/lease-skip?n=<0..9>` makes the next `n` `/play` attempts fail
+  like a skipped song: the autoplay item plays (autoplay on) or the mock stops; the mock then plays
+  once more as the engine does (`retried:true`), and with `n` 2 answers `started:false` too (the
+  autoplay item is left paused; it lasts 180000 ms). With `&undetected=1` the mock gives the answer of the real engine for a skip before the song was
+  ever current with autoplay off: nothing plays, the attempt is not retried, and after about 6 s (3 s
+  with `next=`, then also `nextQueued:false`) `/play` answers `started:false` without `retried`.
 - `/dequeue`, `/crossfade` and `/autoplay` take and check the parameters of the service and
   answer with the same fields and errors (`removed` counts the items asked for). The crossfade
   setting is kept and reported but, as with lossless on the engine, has **no effect**: the next

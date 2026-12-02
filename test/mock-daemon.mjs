@@ -17,6 +17,13 @@
 // current item are gone, not ready for n ms, default MOCK_READY_AFTER_MS or 5000; settings are kept).
 // POST /mock/dequeue-race?on=1: the next /dequeue that names upNext[0] (or all) loses the race once: that item becomes
 // current first, is dropped, the engine stops (as the real one does), and the answer has raced:true and queueItemId "".
+// POST /mock/lease-skip?n=<0..9>: the next n /play attempts (queue=single or album, with or without next=) fail like a
+// lease skip: the autoplay item plays (autoplay on) or the mock stops. As the engine does, a failed first attempt is
+// followed by a second one ~600 ms later; the answer has retried:true, and started:false when both failed (the
+// autoplay item is then left paused). The autoplay item lasts 180000 ms.
+// POST /mock/lease-skip?n=<1..9>&undetected=1: the engine does not notice the skip (a fresh first play, the song was
+// never current, autoplay off): the mock stops, the attempt is not retried, and /play answers after ~6000 ms (~3000 ms
+// with next=, then also nextQueued:false) with started:false and no retried.
 // Like the service it handles one request at a time (a /play holds up /status), except that while an
 // /enqueue runs it answers a GET /status or POST /quit at once, and a POST /pause, /resume or /volume
 // when no other POST is waiting ahead of it (status duringEnqueue: true meanwhile). It reports
@@ -36,7 +43,7 @@ let autoplay = !!process.env.MOCK_AUTOPLAY, crossfade = { on: false, seconds: 6 
 let upNext = [], auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
 const now = () => Date.now();
 let epoch = 0;   // bumped by /quit and /mock/restart: a /play's start still pending then is dropped
-let readyAt = now() + (+process.env.MOCK_READY_AFTER_MS || 0), enqueueDelay = 0, startedAt = 0, raceDequeue = false;
+let readyAt = now() + (+process.env.MOCK_READY_AFTER_MS || 0), enqueueDelay = 0, startedAt = 0, raceDequeue = false, leaseSkip = 0, leaseUndetected = false;
 const NO_ID = !!process.env.MOCK_ENQUEUE_NO_ID;
 const FORMAT_UNKNOWN_MS = 2000;   // the app reports no format for the first seconds of a track
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -134,10 +141,40 @@ async function handle(req, res) {
         const n = q.next ? await lookup({ song: q.next, album: q.nextAlbum, storefront: q.storefront }) : null;
         // queue=single: the song alone replaces the queue, enqueued items included
         const e0 = epoch;
-        setTimeout(() => { if (e0 !== epoch) return; upNext = n ? [n] : []; start(t); log('now playing', cur.title, cur.dur, n ? `next ${n.title} ${n.qid}` : ''); }, 400);
-        if (!q.next) return send(200, { ok: true, hresult: '00000000', loadMs: 900 });
+        const attempt = () => {   // one play: false when the knob made it fail (the app skipped the song)
+          if (leaseSkip > 0) {
+            leaseSkip--;
+            upNext = n ? [n] : [];
+            if (autoplay) start(autoItem()); else { cur = null; playing = paused = false; pos = 0; }
+            log('lease skip:', t.title, autoplay ? 'AUTOPLAY plays instead' : 'stopped');
+            return false;
+          }
+          upNext = n ? [n] : []; start(t); log('now playing', cur.title, cur.dur, n ? `next ${n.title} ${n.qid}` : '');
+          return true;
+        };
+        let retried = false, ok = true;
+        if (!leaseSkip) setTimeout(() => { if (e0 === epoch) attempt(); }, 400);
+        else {
+          await sleep(400);
+          if (e0 !== epoch) return send(503, { error: 'the service is quitting' });
+          const first = attempt();
+          if (!first && leaseUndetected) {   // not noticed (autoplay off on the engine): nothing plays, no retry
+            cur = null; playing = paused = false; pos = 0; upNext = [];
+            await sleep(q.next ? 2600 : 5600);
+            if (e0 !== epoch) return send(503, { error: 'the service is quitting' });
+            return send(200, { ok: true, hresult: '00000000', loadMs: 900, ...(q.next ? { nextQueued: false } : {}), started: false });
+          } else if (!first) {
+            retried = true;
+            await sleep(600);
+            if (e0 !== epoch) return send(503, { error: 'the service is quitting' });
+            ok = attempt();
+            if (!ok && cur && playing) { pos = position(); playing = false; paused = true; }   // the wrong (autoplay) item is left paused, as by /pause
+          }
+        }
+        const extra = (retried ? { retried: true } : {}), fail = ok ? {} : { started: false };
+        if (!q.next) return send(200, { ok: true, hresult: '00000000', loadMs: 900, ...extra, ...fail });
         await sleep(1150);   // paused, Play Next, paused and played
-        return send(200, { ok: true, hresult: '00000000', loadMs: 900, ...(n ? { nextQueueItemId: n.qid } : { nextQueued: false }) });
+        return send(200, { ok: true, hresult: '00000000', loadMs: 900, ...(n ? { nextQueueItemId: n.qid } : { nextQueued: false }), ...extra, ...fail });
       } catch (e) { return send(500, { ok: false, error: String(e) }); }
     }
     case '/enqueue': {   // Play Next: right after the current item, before earlier ones; what plays goes on
@@ -244,6 +281,7 @@ async function handle(req, res) {
       return send(200, { ok: true, hresult: '00000000', atmos });
     case '/mock/hang': hung = q.call || null; break;
     case '/mock/seamless': seamless = q.on !== '0'; if (!seamless) upNext = []; break;
+    case '/mock/lease-skip': leaseSkip = Math.min(9, Math.max(0, +q.n || 0)); leaseUndetected = q.undetected === '1'; break;
     case '/mock/dequeue-race': raceDequeue = q.on !== '0'; break;
     case '/mock/enqueue-delay': enqueueDelay = Math.max(0, +q.ms || 0); break;
     case '/mock/restart':   // a new process: nothing queued or playing, settings and volume kept

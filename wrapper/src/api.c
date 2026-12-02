@@ -5,6 +5,7 @@
 #include "api.h"
 #include "lyrics.h"
 #include "play.h"
+#include "oslog.h"
 #include "player.h"
 #include "queue.h"
 #include "vec.h"
@@ -324,8 +325,9 @@ static UINT64 wait_new_item(UINT64 before, DWORD t0)
 
 /* 1 once `id` is the current item, 0 if that takes START_SWITCH_MS (from t0); then up to
  * START_SWITCH_MS more until it plays off 0 ms: a Pause before that releases the FairPlay lease
- * of an item that has not got its own yet, and the restarted item asks with adamID 0, gets
- * none, and the player goes on to the next item (seen once with a fresh engine, AAC) */
+ * of an item that has not got its own yet, and the restarted item's lease request errors at once
+ * and the player goes on to the next item (seen once with a fresh engine, AAC; adamID 0 is logged
+ * on every AAC start, so it is not the cause) */
 static int wait_item(UINT64 id, DWORD t0)
 {
     struct player_status st; DWORD t1; INT64 pos = 0;
@@ -364,15 +366,18 @@ static int queue_next_and_start(void *player, const char *cc, const char *next, 
     return queued;
 }
 
-static void next_reply(struct sreq *r, HRESULT hr, DWORD ms, int queued, const char *nid)
+/* retried/started: api_play's (see there); the fields only show when retried or not started */
+static void next_reply(struct sreq *r, HRESULT hr, DWORD ms, int queued, const char *nid, int retried, int started)
 {
+    char extra[48];
     r->status = SUCCEEDED(hr) ? 200 : 500;
+    snprintf(extra, sizeof(extra), "%s%s", retried ? ",\"retried\":true" : "", started ? "" : ",\"started\":false");
     if (queued)   /* nextQueueItemId "" when it did not show up in the queue within 5 s */
-        snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu,\"nextQueueItemId\":\"%s\"}",
-                 SUCCEEDED(hr) ? "true" : "false", hr, ms, nid);
+        snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu,\"nextQueueItemId\":\"%s\"%s}",
+                 SUCCEEDED(hr) ? "true" : "false", hr, ms, nid, extra);
     else
-        snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu,\"nextQueued\":false}",
-                 SUCCEEDED(hr) ? "true" : "false", hr, ms);
+        snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu,\"nextQueued\":false%s}",
+                 SUCCEEDED(hr) ? "true" : "false", hr, ms, extra);
 }
 
 static const char *storefront_param(struct sreq *r, char *cc)
@@ -409,7 +414,7 @@ static void api_next(struct sreq *r, void *player)
                 next, before, id, queued ? "queued" : "not queued", nid[0] ? nid : "-", o.kicks, o.pos, GetTickCount() - t0);
         }
         else LOG("API next next=%s: no new item in %d ms, not queued", next, START_SWITCH_MS);
-        next_reply(r, hr, GetTickCount() - t0, queued, nid);
+        next_reply(r, hr, GetTickCount() - t0, queued, nid, 0, 1);
         return;
     }
     wait_started(player, before, was_paused, &o);
@@ -417,27 +422,39 @@ static void api_next(struct sreq *r, void *player)
         !o.switched ? "no new item" : o.pos > 0 ? "started" : "still", o.pos, o.ms, o.kicks);
 }
 
+#define SKIP_NONE_MS 2000   /* no current item this long after the song was seen: skipped (the agent's gap between
+                             * items measured ~1.4 s) */
+#define SKIP_ITEM_WAIT_MS 2000   /* settle_skipped: how long to wait for the item the app goes on to */
+
 /* After a /play without next=: /play only posts the play action, the agent starts the item some
  * 5-400 ms later, and a Pause that reaches it before is lost (nothing to pause yet, or the player
  * being switched away from) or leaves an item at 0 ms without its FairPlay lease. So wait until the
  * song (`want` is its queue item when known, else `song`; with neither, any new item) is the current
- * item and plays off 0 ms, and pause and play it once if it sits at 0 ms. If the player goes on to a
- * later item first (the app skips a song whose lease request fails), give up at once: a jump back
- * never worked (the app has removed the skipped item, 0 of 5). Returns 1 if the song plays, else 0.
- * A later item counts as a skip only when the song was seen, or its ID is above `want`: right after
- * play_in_album's jump the album's first track is still current. */
-static int wait_song_started(void *player, UINT64 before, const char *song, UINT64 want)
+ * item and plays off 0 ms, and pause and play it once if it sits at 0 ms. If the app skips the song
+ * (its lease request fails: the player goes on to a later item, or with autoplay off stops, no item
+ * for SKIP_NONE_MS after the song was seen) give up at once and return -1: the app has removed the
+ * skipped item, so a jump back never worked (0 of 5); api_play plays the song again. Returns 1 if the
+ * song plays, 0 on a timeout or if it did not start, -1 if skipped. A later item counts as a skip
+ * only when the song was seen, or its ID is above `want`: right after play_in_album's jump the
+ * album's first track is still current. */
+static int wait_song_started(void *player, UINT64 before, const char *song, UINT64 want, int single)
 {
-    DWORD t0 = GetTickCount(), seen_at = 0; UINT64 sid = want; int skipped = 0, kicked = 0, ok = 0; INT64 pos = 0; UINT64 cur = 0;
+    DWORD t0 = GetTickCount(), seen_at = 0, none_at = 0; UINT64 sid = want; int skipped = 0, kicked = 0, ok = 0; INT64 pos = 0; UINT64 cur = 0;
     WCHAR wsong[32];
     MultiByteToWideChar(CP_UTF8, 0, song, -1, wsong, ARRAY_SIZE(wsong));
     while (GetTickCount() - t0 < 2 * START_SWITCH_MS)
     {
-        struct player_status st; int is_song, playing;
+        struct player_status st; int is_song, playing, foreign;
         player_status(&st);
         cur = st.has_item ? st.queue_item_id : 0; pos = st.position_ms; playing = st.playing;
         is_song = cur && cur != before && (want ? cur == want : song[0] ? !wcscmp(wz(st.song_id), wsong) : 1);
+        /* a real item (not a placeholder) of another song: with queue=single the song's item is not
+         * known (want 0), so a skip before the song was ever seen shows only as this. Not without
+         * queue=single: play_in_album's fallback (want 0 too) leaves the album's first track current
+         * until the song's own action is started */
+        foreign = single && !want && song[0] && cur && cur != before && !is_song && st.has_item && wz(st.song_id)[0] && wcscmp(wz(st.song_id), wsong);
         player_status_free(&st);
+        if (cur) none_at = 0; else if (!none_at) none_at = GetTickCount();
         if (is_song)
         {
             sid = cur;
@@ -446,15 +463,121 @@ static int wait_song_started(void *player, UINT64 before, const char *song, UINT
             if (playing && !kicked && GetTickCount() - seen_at >= START_MOVE_MS)
             { LOG("API play: item %I64u playing at 0 ms, pause and play", cur); pause_play(player); kicked = 1; seen_at = GetTickCount(); }
         }
-        else if (cur && cur != before && sid && (seen_at || cur > sid))   /* a later item: the song was skipped */
+        else if (foreign || (cur && cur != before && sid && (seen_at || cur > sid)))   /* a later item: the song was skipped */
         {
             LOG("API play: the player went on to item %I64u instead of %I64u", cur, sid);
+            skipped = 1; break;
+        }
+        else if (!cur && seen_at && none_at && GetTickCount() - none_at >= SKIP_NONE_MS)   /* the agent stopped */
+        {
+            LOG("API play: no current item for %d ms after item %I64u", SKIP_NONE_MS, sid);
             skipped = 1; break;
         }
         pump(20);
     }
     LOG("API play: song %s item %I64u (current %I64u) at %I64d ms after %lu ms%s", song, sid, cur, pos, GetTickCount() - t0, skipped ? ", skipped by the app" : ok ? "" : ", did not start");
-    return ok;
+    return skipped ? -1 : ok;
+}
+
+/* after a skip: wait until the item the app went on to plays off 0 ms (or there is none), then pause
+ * it so the wrong song does not play on. Never pauses an item at 0 ms (before its lease that leaves
+ * the next play broken). */
+static void settle_skipped(void *player)
+{
+    DWORD t0 = GetTickCount(); INT64 pos; UINT64 id;
+    /* the agent has no item for ~1.4 s while it switches (or for good, autoplay off): wait for the
+     * item first, and read it after the wait */
+    while (!current_item(NULL) && GetTickCount() - t0 < SKIP_ITEM_WAIT_MS && !oslog_agent_lost) pump(20);
+    id = current_item(NULL);
+    pos = play_wait_lease(LEASE_WAIT_MS, 1);
+    if (pos > 0)
+    {
+        player_cmd(player, 13);                                         /* Pause */
+        LOG("API play: the app went on to item %I64u; paused it at %I64d ms after %lu ms", id, pos, GetTickCount() - t0);
+    }
+    else if (pos == 0) LOG("API play: the app went on to item %I64u; not paused, still at 0 ms after %lu ms", id, GetTickCount() - t0);
+    else LOG("API play: the app stopped, nothing to pause");
+}
+
+/* After the played item (`id`; 0 when not known, queue=single or the album fallback) was current or
+ * was dispatched: 1 if the current item is `song`, -1 if the app went on (no item, or a real item
+ * other than `id` and `before`; without `id`, with `single` only, a real item of another song),
+ * 0 if undecided (`before` or `id` still current, a placeholder that stays). The agent's gap between
+ * items shows as no item or a placeholder, so wait up to SKIP_ITEM_WAIT_MS for a real item first. */
+static int skip_verdict(const char *song, UINT64 before, UINT64 id, int single)
+{
+    WCHAR wsong[32]; DWORD t0 = GetTickCount(); int r;
+    MultiByteToWideChar(CP_UTF8, 0, song, -1, wsong, ARRAY_SIZE(wsong));
+    for (;;)
+    {
+        struct player_status st; UINT64 cur; int real, match, wait;
+        player_status(&st);
+        cur = st.queue_item_id;
+        real = st.has_item && wz(st.song_id)[0];
+        match = real && !wcscmp(wz(st.song_id), wsong);
+        player_status_free(&st);
+        wait = 0;
+        if (match) return 1;
+        if (id && cur == id) return 0;
+        if (cur == before && cur) return 0;
+        if (!cur) { r = -1; wait = 1; }
+        else if (!real) { r = 0; wait = 1; }                            /* a placeholder */
+        else if (id) r = -1;
+        else r = single ? -1 : 0;
+        if (!wait) return r;
+        if (GetTickCount() - t0 >= SKIP_ITEM_WAIT_MS || oslog_agent_lost) return r;
+        pump(20);
+    }
+}
+
+/* one go at the play flow of api_play: play_catalog, then with next= the pause, Play Next and play,
+ * else wait_song_started(). Fills res, *queued, nid and o. Returns 1 if the song plays, 0 on a
+ * timeout or if it did not start, -1 if the app skipped it. */
+static int play_attempt(void *player, const struct play_request *req, struct play_result *res, UINT64 before,
+                        const char *next, const char *next_album, int with_next, int *queued, char *nid, struct started *o)
+{
+    play_catalog(req, res);
+    *queued = 0; nid[0] = 0;
+    if (!res->found || FAILED(res->hr)) return 1;       /* answered as an error by the caller */
+    if (with_next)
+    {
+        DWORD t0 = GetTickCount(); UINT64 id = res->queue_item_id; int w = 0;
+        /* wait for the song's own queue item when the album was jumped into: right after the jump
+         * the album's first track is still current, and a Pause sent then races the jump (the song
+         * then starts by itself and the agent never re-decides the crossfade). Then wait until it
+         * plays off 0 ms (wait_item), as api_play without next= does: a Pause at 0 ms, before the
+         * agent's lease, left the lease unanswered and the agent went on to the autoplay feed
+         * (5 of 10 retries). If the app skipped the song meanwhile, return -1 without pausing. */
+        if (!id) id = wait_new_item(before, t0);
+        if (id && !res->queue_item_id && req->single && skip_verdict(req->song, before, 0, 1) < 0) return -1;   /* the item is not the song */
+        if (id) w = wait_item(id, t0);
+        if (!w && id)   /* the item was current and went on (a later one, a gap, or none), or never was */
+        {
+            if (skip_verdict(req->song, before, id, req->single) < 0) return -1;
+        }
+        if (w)
+        {
+            player_cmd(player, 13);                                     /* Pause */
+            *queued = queue_next_and_start(player, req->cc, next, next_album, nid, o);
+            LOG("API play next=%s: %s, queue item %s, %d pause and play, started at %I64d ms after %lu ms",
+                next, *queued ? "queued" : "not queued", nid[0] ? nid : "-", o->kicks, o->pos, GetTickCount() - t0);
+        }
+        else
+        {
+            LOG("API play next=%s: the played item did not show up (or stayed away) in %d ms, not queued", next, START_SWITCH_MS);
+            return 0;                                                   /* a timeout, never retried */
+        }
+        {   /* skipped: the song was seen, and a different new item, or none, followed it */
+            struct player_status st; WCHAR wsong[32]; int same;
+            MultiByteToWideChar(CP_UTF8, 0, req->song, -1, wsong, ARRAY_SIZE(wsong));
+            player_status(&st);
+            same = st.has_item && !wcscmp(wz(st.song_id), wsong);
+            player_status_free(&st);
+            if (same) return o->pos > 0 ? 1 : 0;
+            return id && skip_verdict(req->song, before, id, req->single) < 0 ? -1 : 0;   /* else `before` still current, or a placeholder */
+        }
+    }
+    return wait_song_started(player, before, req->song, res->queue_item_id, req->single);
 }
 
 /* POST /play?song=<id>&album=<id>[&storefront=<cc>][&queue=single] or /play?album=<id>[&storefront=<cc>]
@@ -463,14 +586,18 @@ static int wait_song_started(void *player, UINT64 before, const char *song, UINT
  * so the agent's decision about a crossfade at its end has it: the agent decides when it starts an
  * item, and an item queued later only counts after a Pause and a Play. The played song is paused as
  * soon as it is the current item, the next one queued, then it is paused and played (about the
- * enqueue's time later; it may have played a moment). */
+ * enqueue's time later; it may have played a moment).
+ * If the app skips the song (its lease request fails), the whole flow runs once more in this request
+ * (queue=single and the album action both replace the queue): answer retried:true; started:false
+ * when the final attempt did not play (the wrong song is left paused). */
 static void api_play(struct sreq *r)
 {
     char song[32], album[32], cc[8], queue[16], next[32], next_album[32], nid[24] = "";
-    int queued = 0, started = 1;
+    int queued = 0, rc, retried = 0;
     struct play_request req; struct play_result res;
     struct started o = { 0 };
     void *player = get_player(); UINT64 before; int with_next;
+    DWORD t_start, ms1 = 0;
 
     srv_param(r, "song", song, sizeof(song)); srv_param(r, "album", album, sizeof(album));
     srv_param(r, "queue", queue, sizeof(queue)); storefront_param(r, cc);
@@ -480,25 +607,21 @@ static void api_play(struct sreq *r)
     if (with_next < 0 || (with_next && !song[0]))
     { reply(r, 400, "{\"ok\":false,\"error\":\"next=<id> needs nextAlbum=<id> and a song, numeric\"}"); return; }
 
+    t_start = GetTickCount();
     before = current_item(NULL);
     req.cc = cc; req.album = album; req.song = song; req.single = !strcmp(queue, "single");
-    play_catalog(&req, &res);
-    if (with_next && res.found && SUCCEEDED(res.hr))
+    rc = play_attempt(player, &req, &res, before, next, next_album, with_next, &queued, nid, &o);
+    if (rc == -1 && res.found && SUCCEEDED(res.hr) && !oslog_agent_lost && !api_quit_requested && GetTickCount() - t_start < 15000)
     {
-        DWORD t0 = GetTickCount();
-        /* wait for the song's own queue item when the album was jumped into: right after the jump
-         * the album's first track is still current, and a Pause sent then races the jump (the song
-         * then starts by itself and the agent never re-decides the crossfade) */
-        if (res.queue_item_id ? wait_item(res.queue_item_id, t0) : wait_new_item(before, t0))
-        {
-            player_cmd(player, 13);                                     /* Pause */
-            queued = queue_next_and_start(player, cc, next, next_album, nid, &o);
-            LOG("API play next=%s: %s, queue item %s, %d pause and play, started at %I64d ms after %lu ms",
-                next, queued ? "queued" : "not queued", nid[0] ? nid : "-", o.kicks, o.pos, GetTickCount() - t0);
-        }
-        else LOG("API play next=%s: the played item did not show up in %d ms, not queued", next, START_SWITCH_MS);
+        ms1 = res.ms;
+        settle_skipped(player);
+        before = current_item(NULL);
+        LOG("API play: the app skipped song %s, playing it again", song);
+        retried = 1;
+        rc = play_attempt(player, &req, &res, before, next, next_album, with_next, &queued, nid, &o);
+        LOG("API play: attempts took %lu ms and %lu ms", ms1, res.ms);
     }
-    if (!with_next && res.found && SUCCEEDED(res.hr)) started = wait_song_started(player, before, song, res.queue_item_id);
+    if (rc == -1) settle_skipped(player);
     if (!res.found && SUCCEEDED(res.hr))
     {
         r->status = 404;
@@ -506,10 +629,10 @@ static void api_play(struct sreq *r)
                  res.page_error ? "true" : "false", res.ms);
         return;
     }
-    if (with_next) { next_reply(r, res.hr, res.ms, queued, nid); return; }
+    if (with_next) { next_reply(r, res.hr, res.ms, queued, nid, retried, rc == 1); return; }
     r->status = SUCCEEDED(res.hr) ? 200 : 500;
-    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu%s}", SUCCEEDED(res.hr) ? "true" : "false", res.hr, res.ms,
-             started ? "" : ",\"started\":false");
+    snprintf(r->body, sizeof(r->body), "{\"ok\":%s,\"hresult\":\"%08lx\",\"loadMs\":%lu%s%s}", SUCCEEDED(res.hr) ? "true" : "false", res.hr, res.ms,
+             retried ? ",\"retried\":true" : "", rc == 1 ? "" : ",\"started\":false");
 }
 
 /* POST /crossfade?on=0|1[&s=<seconds 1..12>] */

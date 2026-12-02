@@ -29,3 +29,8 @@ void play_catalog(const struct play_request *req, struct play_result *res);
  * menu, without touching what plays. at_end 0 = its "Play Next" (right after the current item, last
  * in first out). at_end 1 = its "Add to Queue" (the end of the queued songs). */
 void play_enqueue(const struct play_request *req, struct play_result *res, int at_end);
+
+#define LEASE_WAIT_MS 3000   /* at most, for the current item to play off 0 ms (its FairPlay lease) */
+/* wait until the current item plays off 0 ms; returns its position, 0 when still at 0 ms after max_ms
+ * (a placeholder counts as at 0 ms); with stop_if_none -1 at once when the player has no item at all */
+INT64 play_wait_lease(DWORD max_ms, int stop_if_none);

@@ -42,7 +42,23 @@ static int find_actions(void *cpage, void *page, int loading, const WCHAR *song,
     return *whole != NULL;
 }
 
-#define LEASE_WAIT_MS 3000   /* at most, before a jump */
+/* wait (pump 20 ms, at most max_ms) until the current item plays off 0 ms. Returns its position (0:
+ * still at 0 ms after max_ms). A placeholder (still loading) counts as an item at 0 ms. With
+ * stop_if_none, also returns -1 at once when the player has no item at all (no queue item ID). */
+INT64 play_wait_lease(DWORD max_ms, int stop_if_none)
+{
+    DWORD t1 = GetTickCount(); INT64 pos = 0;
+    while (GetTickCount() - t1 < max_ms && !oslog_agent_lost)
+    {
+        struct player_status st; int none;
+        player_status(&st); pos = st.position_ms; none = !st.queue_item_id; player_status_free(&st);
+        if (stop_if_none && none) { pos = -1; break; }
+        if (pos > 0) break;
+        pump(20);
+    }
+    LOG("play: the current item is at %I64d ms after waiting %lu ms for its lease", pos, GetTickCount() - t1);
+    return pos;
+}
 
 /* run the album's action, then jump to the song once it is in the queue; falls back to the
  * song's own action. *item: the song's queue item (0 when it was played alone) */
@@ -81,20 +97,11 @@ static HRESULT play_in_album(IInspectable *whole, IInspectable *track, const WCH
         LOG("play: before the jump the player is on '%s' playing=%d at %I64d ms", ws(st.title), st.playing, st.position_ms);
         player_status_free(&st);
     }
-    /* a jump while the first item's FairPlay lease request is still in flight (AAC, fresh start) gets
-     * adamID 0 and no lease; the player then fails that item and goes on to the next one. The first
-     * item has its lease once it plays off 0 ms (about 0.4 s). */
-    {
-        DWORD t1 = GetTickCount(); INT64 pos = 0;
-        while (GetTickCount() - t1 < LEASE_WAIT_MS && !oslog_agent_lost)
-        {
-            struct player_status st;
-            player_status(&st); pos = st.position_ms; player_status_free(&st);
-            if (pos > 0) break;
-            pump(20);
-        }
-        LOG("play: the current item is at %I64d ms after waiting %lu ms for its lease", pos, GetTickCount() - t1);
-    }
+    /* a jump while the first item's FairPlay lease request is still in flight (AAC, fresh start) may
+     * fail that request and make the player go on to the next item (adamID 0 is logged on every AAC
+     * start, so it is not the cause; the request erroring at once is, cause unknown). The first item
+     * has its lease once it plays off 0 ms (about 0.4 s). */
+    play_wait_lease(LEASE_WAIT_MS, 0);
     hr = queue_play_item(id);
     if (SUCCEEDED(hr)) *item = id;
     LOG("play: queue item %I64u is the song, jump after %lu ms -> %08lx", id, GetTickCount() - t0, hr);

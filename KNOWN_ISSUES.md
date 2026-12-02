@@ -93,13 +93,19 @@ status has `duringEnqueue`.
 ### The app can skip a song whose FairPlay lease request fails
 
 The agent logs `lease request error` for the song and goes on to the next item, so the wrong song
-plays (or an autoplay item sits at 0 ms). Measured: AAC with `queue=single` right after `/stop`, 3 of
-8 plays (3 of 12 before the wait for the song); once on a fresh first play. Lossless and AAC in album
-mode: 0 of 6. The cause of the failed request is unknown. `/play` without `next=` notices that the
-player went on to a later item and answers at once with `"started":false`; the client has to play
-the song again. A jump back to the skipped item does not work (the app has removed it, 0 of 5), so
-the engine no longer tries. A song stuck at 0 ms is paused and played once. Keep `amd.log`
-(`AM_AGENT_OSLOG=play`) if it happens.
+plays (or an autoplay item sits at 0 ms, or the agent stops). Measured: AAC with `queue=single` right
+after `/stop`, 3 of 8 plays (3 of 12 before the wait for the song); once on a fresh first play.
+Lossless and AAC in album mode: 0 of 6. The request errors at once (about 25 ms), cause unknown. A
+jump back to the skipped item does not work (the app has removed it, 0 of 5). `/play` notices the skip
+and now plays the song again once, inside the same request (`"retried":true`; the rate after the
+retry is to be measured in the Test phase). If that is skipped too, it answers `"started":false`
+and leaves the wrong song paused; clients (Sidra) try once more on `started:false`. A song stuck at
+0 ms is paused and played once. A skip before the song was ever current (a fresh first play) is
+noticed from the autoplay item that follows it; with autoplay off no item ever appears, so `/play`
+waits 6 s (3 s with `next=`) and answers `started:false` without `retried` (nothing plays; the client
+tries again). Keep `amd.log` (`AM_AGENT_OSLOG=play`) if it happens.
+Diagnostic: `AMD_WINEDEBUG=err,fixme,warn+amshim` shows whether the agent's lease HTTP request
+fails in amshim (`ov_http_send.c`, "request failed").
 
 ### Audio clicks in long sessions are not ruled out
 
