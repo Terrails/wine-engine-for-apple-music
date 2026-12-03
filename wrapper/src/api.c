@@ -3,6 +3,7 @@
 #include <math.h>
 #include "common.h"
 #include "api.h"
+#include "crtheap.h"
 #include "lyrics.h"
 #include "play.h"
 #include "oslog.h"
@@ -723,6 +724,7 @@ void api_idle(void)
     if (!last_beat || tick - last_beat >= HEARTBEAT_MS)
     {
         LOG("heartbeat: tick %I64u ms, %s, item %I64u at %I64d ms, volume %.3f", tick, state_name(&st), item, st.position_ms, st.volume);
+        crtheap_log();
         last_beat = tick;
     }
     if (autoplay_wanted >= 0 && queue_autoplay() == autoplay_wanted) autoplay_wanted = -1;

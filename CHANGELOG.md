@@ -90,6 +90,9 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
 - The audio stream is named "Apple Music" with `<artist> - <title>` as its stream name in
   PulseAudio/PipeWire mixers (`libampulse.so`); a stream muted in a mixer stays muted on the next track.
 - `PULSE_LATENCY_MSEC=100` by default against clicks under CPU load.
+- The app's C runtime heap is moved to a private heap without Wine's low-fragmentation front end
+  (`wrapper/src/crtheap.c`, `AM_CRTHEAP=0` turns it off), against Wine's heap fragmentation that
+  made up most of the memory growth per album page.
 - The JavaScript value queue is cut back to 4 chunks instead of 64 (about 38 MB less after 160
   pages; 0 to 64 measured the same otherwise).
 - `libampulse.so` refuses record streams (`AM_AUDIO_CAPTURE=1` allows them): Wine's device probe at the

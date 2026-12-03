@@ -11,6 +11,7 @@
  *  7. MainPageViewModel.TryLoadAsync + NavigatedTo, accept the first-run notice
  *     (only then does the app launch the agent and start its services)
  *  8. pump messages on this thread */
+#include "crtheap.h"
 #include "app.h"
 #include "akui.h"
 #include "cxxdbg.h"
@@ -146,6 +147,7 @@ int app_start(DWORD settle_ms)
 {
     HMODULE m;
     setvbuf(stdout, NULL, _IONBF, 0);
+    crtheap_install();
     LoadLibraryA("ampkg.dll");
     cxxdbg_install();
     say("RoInitialize", RoInitialize(RO_INIT_SINGLETHREADED));
