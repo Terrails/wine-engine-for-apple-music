@@ -94,12 +94,13 @@ status has `duringEnqueue`.
 
 The agent logs `lease request error` for the song and goes on to the next item, so the wrong song
 plays (or an autoplay item sits at 0 ms, or the agent stops). Measured: AAC with `queue=single` right
-after `/stop`, 3 of 8 plays (3 of 12 before the wait for the song); once on a fresh first play.
+after `/stop`, 16 of 40 plays with autoplay on (earlier 3 of 8); once on a fresh first play.
+With autoplay off it was not seen (0 of 30).
 Lossless and AAC in album mode: 0 of 6. The request errors at once (about 25 ms), cause unknown. A
 jump back to the skipped item does not work (the app has removed it, 0 of 5). `/play` notices the skip
-and now plays the song again once, inside the same request (`"retried":true`; the rate after the
-retry is to be measured in the Test phase). If that is skipped too, it answers `"started":false`
-and leaves the wrong song paused; clients (Sidra) try once more on `started:false`. A song stuck at
+and now plays the song again once, inside the same request (`"retried":true`; 19 of 19 retries
+played, 2026-12-03). If that is skipped too, it answers `"started":false` and pauses the wrong
+song (it may have played for about 0.2 s; an item still at 0 ms is left as it is); clients (Sidra) try once more on `started:false`. A song stuck at
 0 ms is paused and played once. A skip before the song was ever current (a fresh first play) is
 noticed from the autoplay item that follows it; with autoplay off no item ever appears, so `/play`
 waits 6 s (3 s with `next=`) and answers `started:false` without `retried` (nothing plays; the client

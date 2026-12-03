@@ -95,11 +95,12 @@ Details:
   - `storefront`: the two-letter country code of the catalogue, lowercase (`us`, `gb`, `jp`,
     ...). Default: the service's `AM_STOREFRONT`, else `us`. A value that is not all
     lowercase letters is replaced by `us`.
-  - `loadMs`: milliseconds until playback was requested.
+  - `loadMs`: milliseconds until playback was requested (after a retry: of the second attempt only).
   - `retried`: `true` when the app skipped the song and the engine played it again once
     (inside the same request). `started`: only `false`, when the final attempt did not play
-    (skipped twice, or not started in time); after a skip the wrong song is left paused. Both
-    also apply with `next=`.
+    (skipped twice, or not started in time). After a skip the wrong song is paused, but it may
+    have played for about 0.2 s first, and an item still at 0 ms is left as it is. Both also apply
+    with `next=`.
   - `next` and `nextAlbum` (both numeric, only with a `song`): a song to queue right behind the
     played one ("Play Next", as `/enqueue`), so that its change into it can be crossfaded: the agent
     decides about a crossfade when it starts a track, and a song queued later only counts after a
@@ -169,10 +170,15 @@ Details:
   number of items asked to be removed. It does not touch what plays: the current item is never
   removed, also when its `id` is given (`removed` 0) or when the sections still list it as up
   next just after a track change. The app switches tracks in another process, so an item can
-  become current between the last check and the delete (a window of probably some tens of ms,
-  not measured). The answer then has `"raced":true` and `queueItemId` (the item playing after
-  the delete, `""` if none): the app dropped its current item and then stops (measured 12 of 12:
-  nothing plays), so the client has to `/play` again.
+  become current between the last check and the delete: the delete races when it reaches the app
+  after it started the next item, so only right at a track change. The app then drops its
+  current item and stops, even with items left in the queue or autoplay on (measured 35 of 35:
+  nothing plays, `/queue` still lists the rest), so the client has to `/play` again. The answer
+  then has `"raced":true` and `queueItemId` `""` (in theory the deleted item if it still plays;
+  never seen), and comes up to 1 s later (the engine checks that the app stays stopped). A delete
+  that leaves nothing to play (no items left, autoplay off) is not reported as raced: the app
+  stops then anyway. Deleting the last item in the final second of a track can end that track
+  up to about 0.8 s early (the app's timing; not heard).
 - **`/queue`**: every item of the engine's queue in play order: the last `history` history items
   (oldest of those first; none by default, as the history grows with every track), the current
   item, `next-added` (Play Next and Add to Queue), `next` (the rest of the album) and `autoplay`.
@@ -387,17 +393,18 @@ answer. `duringEnqueue` and `rev` are not part of what is compared.
 - **`/play` takes about 1-4 s** until it responds: the album page loads by deep link
   (typically 0.4-0.8 s), then the play action runs and, for a song in its album, the queue
   jump follows 0.3-0.6 s later. About one play in a dozen needs a second navigation and takes
-  3.5 s or more. The worst case is about 21 s (up to 10 s for the page, up to 5 s for the
-  album to reach the queue, up to 6 s for the song to start). Use a client timeout of more than
+  3.5 s or more. One attempt takes at most about 21 s (up to 10 s for the page, up to 5 s for
+  the album to reach the queue, up to 6 s for the song to start); with a retry after a skip
+  (below) about 40 s by the code (longest measured: 4.9 s). Use a client timeout of more than
   60 s (the server's own limit) for `/play`.
 - Without `next=`, `/play` answers once the song plays (position above 0 ms), so a `/pause` sent
   right after the answer is not lost: AAC about 0.2-0.7 s after the page work, lossless and
   hi-res 1.0-1.6 s. Posting the play action does not wait for the agent, which starts the item
   5-400 ms later; a pause before that went to the old state and the song played anyway. A song
   that sits at 0 ms for 1.5 s is paused and played once. The app skips a song whose FairPlay
-  lease request fails (3 of 8 with AAC `queue=single` right after `/stop`, cause unknown; a jump
-  back does not work, the app removes the item). The engine then plays the skipped song again
-  once (about 1-2 s more, `"retried":true`). A client may try once more on `"started":false`.
+  lease request fails (16 of 40 with AAC `queue=single` right after `/stop`, autoplay on; cause
+  unknown; a jump back does not work, the app removes the item). The engine then plays the
+  skipped song again once (about 2-3 s more, up to 4 s, `"retried":true`; 19 of 19 played). A client may try once more on `"started":false`.
 - With `next=`, the answer comes when the song has been queued behind and started. Poll `/status`
   until `nowPlaying.songId` is the song you asked for and `playing` is true; until then the status
   may still show the previous track or `null`.
@@ -514,9 +521,10 @@ curl -s -H 'Authorization: Bearer mocktoken' http://127.0.0.1:7699/status
   `queueItemId` `""` (as the service does when the item did not show up in time) while it still
   queues the item. `POST /mock/enqueue-delay?ms=<n>` makes every `/enqueue` take `n` ms longer
   (`loadMs` too), for testing what a client does during a slow one. `POST /mock/dequeue-race?on=1`
-  makes the next `/dequeue` of `upNext[0]` (or of everything) lose the race once: that item becomes
-  current first, then the engine stops (as the real one does), and the answer has `raced:true` and
-  `queueItemId` `""`. `POST /mock/lease-skip?n=<0..9>` makes the next `n` `/play` attempts fail
+  makes the next `/dequeue` of `upNext[0]` (or of everything) lose the race once while something plays: that item becomes current first,
+  then the engine stops (as the real one does; `/queue` still lists the rest), and the answer has
+  `raced:true` and `queueItemId` `""`. Unlike the service it races at any position, so it reports
+  the race also when nothing is left to play. `POST /mock/lease-skip?n=<0..9>` makes the next `n` `/play` attempts fail
   like a skipped song: the autoplay item plays (autoplay on) or the mock stops; the mock then plays
   once more as the engine does (`retried:true`), and with `n` 2 answers `started:false` too (the
   autoplay item is left paused; it lasts 180000 ms). With `&undetected=1` the mock gives the answer of the real engine for a skip before the song was

@@ -831,7 +831,21 @@ static void api_dequeue(struct sreq *r)
     player_status(&st);
     now = st.has_item ? st.queue_item_id : 0;
     player_status_free(&st);
-    raced = n && now != cur && (id_listed(ids, n, now) || (!now && id_listed(ids, n, head)));
+    raced = n && now != cur && id_listed(ids, n, now);
+    if (n && !now && cur && id_listed(ids, n, head))
+    {   /* no item: the deleted head was current (the agent stops, also with items left), or the queue
+         * ran out at the end of the track. Only the first leaves something the client expects to play */
+        int m = queue_upcoming(up, ARRAY_SIZE(up), queue_autoplay());
+        for (int i = 0; i < m && !raced; i++) raced = up[i].id != cur && !id_listed(ids, n, up[i].id);
+        /* a race leaves the agent stopped for good; one that moves on within 1 s was between items */
+        for (int i = 0; i < 9 && raced; i++)
+        {
+            pump(100);
+            player_status(&st);
+            if (st.has_item) raced = 0;
+            player_status_free(&st);
+        }
+    }
     LOG("API dequeue id=%s: %d item(s) -> %08lx%s", id[0] ? id : "(all upcoming)", n, hr, raced ? " (raced: the current item changed meanwhile)" : "");
     r->status = SUCCEEDED(hr) ? 200 : 500;
     rid[0] = 0;

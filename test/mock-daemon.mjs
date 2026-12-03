@@ -40,7 +40,7 @@ let seamless = !process.env.MOCK_NO_SEAMLESS;
 let shuffle = ['off', 'tracks', 'albums'].includes(process.env.MOCK_SHUFFLE) ? process.env.MOCK_SHUFFLE : 'off';
 let repeat = ['off', 'all', 'one'].includes(process.env.MOCK_REPEAT) ? process.env.MOCK_REPEAT : 'off';
 let autoplay = !!process.env.MOCK_AUTOPLAY, crossfade = { on: false, seconds: 6 };
-let upNext = [], auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
+let upNext = [], stranded = false, auto = null, qid = 1000, quits = 0, played = false, autoplayWanted = null;   // next-added items, the autoplay item; qid: the last queue item ID; quits: /quit count (an /enqueue that a /quit overtook answers 503)
 const now = () => Date.now();
 let epoch = 0;   // bumped by /quit and /mock/restart: a /play's start still pending then is dropped
 let readyAt = now() + (+process.env.MOCK_READY_AFTER_MS || 0), enqueueDelay = 0, startedAt = 0, raceDequeue = false, leaseSkip = 0, leaseUndetected = false;
@@ -52,7 +52,7 @@ const position = () => (cur && playing ? Math.min(cur.dur, pos + elapsed()) : po
 // what /status shows: the engine updates the position about once a second after a play, seek or resume
 const shown = () => (cur && playing ? Math.min(cur.dur, pos + Math.floor(elapsed() / 1000) * 1000) : pos);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
-const start = (t) => { played = true; if (autoplayWanted !== null) { autoplay = autoplayWanted; autoplayWanted = null; } cur = t; pos = 0; at = startedAt = now(); playing = true; paused = false; auto = null; };
+const start = (t) => { played = true; stranded = false; if (autoplayWanted !== null) { autoplay = autoplayWanted; autoplayWanted = null; } cur = t; pos = 0; at = startedAt = now(); playing = true; paused = false; auto = null; };
 const autoItem = () => (auto ??= { title: 'Unrelated Autoplay Track', dur: 180000, id: '1', artist: 'Someone', album: 'Something', qid: String(++qid) });
 function advance(why) {
   if (repeat === 'one' && cur && why !== '/next') { log(why, 'repeat one:', cur.title); start(cur); }
@@ -197,12 +197,13 @@ async function handle(req, res) {
     }
     case '/dequeue': {   // that item, or everything after the current one but autoplay; removed: how many were asked for
       if (q.id && !digits(q.id)) return send(400, { ok: false, error: 'id must be a numeric queueItemId' });
-      if (raceDequeue && upNext.length && (!q.id || q.id === upNext[0].qid)) {   // /mock/dequeue-race: the engine moved into upNext[0] first
+      if (raceDequeue && cur && upNext.length && (!q.id || q.id === upNext[0].qid)) {   // /mock/dequeue-race: the engine moved into upNext[0] first
         raceDequeue = false;
         const removed = q.id ? 1 : upNext.length;
         advance('/dequeue race');
         upNext = q.id ? upNext.filter((t) => t.qid !== q.id) : [];
-        cur = null; playing = paused = false; pos = 0; auto = null;   // the agent stops when its current item is dropped (real engine, 12 of 12)
+        cur = null; playing = paused = false; pos = 0;   // the agent stops when its current item is dropped (real engine, 35 of 35)
+        stranded = true;   // its /queue still lists the rest and the autoplay items
         return send(200, { ok: true, hresult: '00000000', removed, raced: true, queueItemId: '' });
       }
       const removed = q.id ? +(q.id !== cur?.qid) : upNext.length;   // never the current item
@@ -212,7 +213,7 @@ async function handle(req, res) {
     case '/queue': {   // current, next-added and the autoplay item; no history
       if (q.history && !digits(q.history)) return send(400, { ok: false, error: 'history must be a number' });
       const item = (t, section) => ({ songId: t.id, queueItemId: t.qid, section, title: t.title });
-      const items = cur ? [item(cur, 'current'), ...upNext.map((t) => item(t, 'next-added')), ...(autoplay ? [item(autoItem(), 'autoplay')] : [])] : [];
+      const items = cur || stranded ? [...(cur ? [item(cur, 'current')] : []), ...upNext.map((t) => item(t, 'next-added')), ...(autoplay ? [item(autoItem(), 'autoplay')] : [])] : [];
       return send(200, { ok: true, nowPlayingId: cur ? cur.qid : '', items, historyCount: 0 });
     }
     case '/move': {   // before= or after=; only items of the next-added list can move
@@ -259,7 +260,7 @@ async function handle(req, res) {
       return send(202, { ok: true, hresult: '00000000', autoplay, pending: true });
     case '/pause': if (playing) { pos = position(); playing = false; paused = true; } break;
     case '/resume': if (cur && !playing) { at = now(); playing = true; paused = false; } break;
-    case '/stop': cur = null; playing = paused = false; pos = 0; break;
+    case '/stop': cur = null; stranded = false; playing = paused = false; pos = 0; break;
     case '/next': {   // next=&nextAlbum=: that song queued behind the new item before it goes on
       if ((q.next || q.nextAlbum) && !(digits(q.next) && digits(q.nextAlbum)))
         return send(400, { ok: false, error: 'next=<id> needs nextAlbum=<id>, numeric' });
@@ -271,7 +272,7 @@ async function handle(req, res) {
       return send(200, { ok: true, hresult: '00000000', loadMs: 1200, ...(n && cur ? { nextQueueItemId: n.qid } : { nextQueued: false }) });
     }
     case '/previous': break;   // no history in the mock: accepted, nothing changes
-    case '/quit': quits++; epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; break;   // the mock keeps running for the next test
+    case '/quit': quits++; epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; stranded = false; break;   // the mock keeps running for the next test
     case '/seek': pos = +q.ms || 0; at = now(); break;
     case '/volume': vol = Math.min(1, Math.max(0, +q.v || 0)); break;   // clamped; missing: 0, as the service does
     case "/quality": quality = q.q; break;
@@ -285,7 +286,7 @@ async function handle(req, res) {
     case '/mock/dequeue-race': raceDequeue = q.on !== '0'; break;
     case '/mock/enqueue-delay': enqueueDelay = Math.max(0, +q.ms || 0); break;
     case '/mock/restart':   // a new process: nothing queued or playing, settings and volume kept
-      epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; auto = null; played = false; autoplayWanted = null; hung = null;
+      epoch++; cur = null; playing = paused = false; pos = 0; upNext = []; stranded = false; auto = null; played = false; autoplayWanted = null; hung = null;
       readyAt = now() + (q.ms !== undefined ? Math.max(0, +q.ms || 0) : +process.env.MOCK_READY_AFTER_MS || 5000);
       log('restart, ready in', readyAt - now(), 'ms');
       break;
