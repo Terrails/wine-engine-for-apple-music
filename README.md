@@ -43,11 +43,9 @@ Working:
   across restarts. Hi-Res Lossless plays as well (seen in Sidra; not measured above 48 kHz).
 - Playing a song in its album (next/previous follow the album), playing a whole album, pause,
   resume, stop, next, previous, seek, volume.
-- Gapless transitions inside the engine's queue: the next item starts when the current one
-  ends, without a new `/play` (continuous albums play without a dropout). "Play Next" of any
-  catalogue song without interrupting playback (`/enqueue`), "Add to Queue"
-  (`/enqueue` with `at=end`), removing queued items, the
-  autoplay switch, and the next items in the status.
+- Gapless transitions inside the engine's queue (between tracks of the same audio format),
+  "Play Next" and "Add to Queue" of any catalogue song (`/enqueue`), removing and reordering
+  queued items, the autoplay switch, shuffle, repeat, lyrics.
 - Now-playing status: title, artist, album, genre, release date, catalogue song ID, position,
   duration, what is being decoded (format, sample rate, bit depth), and a flag when the engine
   stops responding.
@@ -55,10 +53,8 @@ Working:
   (PulseAudio / PipeWire).
 - Push notification connection of the engine (certificate provisioning and connection work;
   whether pushes are delivered has not been verified).
-- Repeated fast track switching without crashes or leaked audio streams.
 
-Crossfade works with AAC for items queued before the current one started; the app's engine
-does not crossfade lossless or hi-res ([docs/api.md](docs/api.md)).
+Crossfade works with AAC only (the app's own limit; [docs/api.md](docs/api.md)).
 
 Not working or not there yet: video, library browsing and search through the API, playing a song
 inside a playlist's or search result's context. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

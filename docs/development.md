@@ -233,41 +233,20 @@ needs the service running; `disfn.py` only reads files.
   side ([troubleshooting.md](troubleshooting.md), "Audio stream lines").
 - **`dev/pausetest.sh <pause> [--left <s>] [--enqueue] [--suspend] [--quality aac|lossless|hires]
   [--song <id> --album <id>] [--storefront <cc>] [--attach]`**: reproduces "no sound after a long
-  pause". It starts `bin/amd` on the null sink `am_pausetest` (volume 0.5, `AM_AGENT_OSLOG=play`),
-  checks that the engine's stream is on that sink before anything plays, plays `AM_TEST_SONG` of
-  `AM_TEST_ALBUM` alone, measures the sink's level (L0), pauses for `<pause>` (seconds, or minutes
-  with `m`: `120`, `2m`; wall-clock time, a suspend included), resumes and measures again (L1).
-  Silent means a peak below 1e-4 over 2 s of the sink's monitor (not the stream's, which would
-  click). `--left` seeks to that many seconds before the end first, `--enqueue` queues the album's
-  next song as Sidra does (its track order from the public iTunes lookup), `--quality` sets the
-  quality for the run and puts the old one back at the end. `--suspend` only **prints** the command
-  that suspends the machine (`sudo rtcwake -m mem -s 120`) for you to run; the script notices the
-  resume (the wall clock jumps against the monotonic one) and logs it. If L1 is silent it runs the
-  snapshot script `AM_CAPTURE` if there is one, then tries remedies until one brings the sound back:
-  R1 `/pause` + `/resume`, R2 `/seek` to the position, R3 moving the stream to a second null sink and
-  back (WirePlumber may then remember `am_pausetest` as the stream's target: check
-  `~/.local/state/wireplumber/restore-stream` afterwards), R4 `/next` + `/previous`. It prints one
-  result line and appends it to `$AM_LOG_DIR/pausetest.log`, e.g.
-  `2026-11-27T21:03 pause=120 suspend=yes suspended_s=118 left=19 enqueue=yes quality=aac song=1874566419 L0=0.31 L1=0.00 remedy=R4`
-  (`song` is the song that actually played). `--attach` drives a service already running on
-  `AM_PORT` instead, such as the mock (`AM_TOKEN=mocktoken`): no `bin/amd`, no sink, levels `n/a`,
-  no remedies. At the end it pauses, quits the service and unloads the sinks; if `amd.exe` does not
-  exit, the sinks stay loaded (unloading them would move a playing stream to your speakers) and the
-  script prints what to run.
+  pause" on the null sink `am_pausetest`: plays `AM_TEST_SONG`, measures the sink level (L0), pauses
+  `<pause>` (`120`, `2m`; wall time, a suspend included), resumes and measures again (L1; silent =
+  peak below 1e-4 over 2 s). `--left` seeks near the end first, `--enqueue` queues the next song as
+  Sidra does, `--suspend` prints the `rtcwake` command for you to run. If L1 is silent it runs
+  `AM_CAPTURE` and tries remedies until sound returns (R1 pause+resume, R2 seek, R3 move the stream
+  to another sink and back, R4 next+previous). One result line goes to `$AM_LOG_DIR/pausetest.log`.
+  `--attach` drives a running service (e.g. the mock) instead. If `amd.exe` does not exit at the
+  end, the sinks stay loaded (unloading would move a playing stream to your speakers).
 - **`dev/longrun.sh <hours> [--load] [--enqueue] [--attach] [--song <id> --album <id>]
-  [--storefront <cc>]`**: an hours-long listening run on the null sink `am_longrun` (volume 0.5),
-  for dropouts and memory growth. It plays the album with the engine's autoplay on (and sets
-  autoplay back to what it was at the end), runs `gapmon.py --sink am_longrun --no-stream` for the
-  whole run, and every `AM_LONGRUN_SAMPLE_S` seconds (default 600) logs a `sample` line: state,
-  track, RSS in MB of `amd.exe` and `AMPLibraryAgent.exe`, the size of `system.reg` and `user.reg`,
-  and the CPU seconds of the prefix's wineserver. A track that ends with nothing after it is logged as
-  `NOT PLAYING` and the album started again. `--load` adds two busy loops per core for the whole run,
-  `--enqueue` an `/enqueue` at every track change (the album's tracks in turn, or
-  `AM_LONGRUN_TRACKS`). It checks every 5 s that the stream is still on `am_longrun` and pauses and
-  stops (`ABORT`) if it is not. Output: `$AM_LOG_DIR/longrun.log` (samples and events) and
-  `$AM_LOG_DIR/longrun-gapmon.log` (gapmon's lines; its summary is repeated at the end). `--attach`
-  uses a running service on `AM_PORT`, such as the mock (RSS `n/a`; the sink is still loaded for
-  gapmon). Exit and Ctrl-C clean up as `pausetest.sh` does.
+  [--storefront <cc>]`**: hours of unattended playback (album + autoplay) on the null sink
+  `am_longrun`, for dropouts and memory growth. Runs `gapmon.py --no-stream` throughout and logs a
+  `sample` line every `AM_LONGRUN_SAMPLE_S` s (default 600: state, track, RSS of `amd.exe` and the
+  agent, registry sizes, wineserver CPU) to `$AM_LOG_DIR/longrun.log`. `--load` adds two busy loops
+  per core, `--enqueue` an `/enqueue` per track change. It aborts if the stream leaves the sink.
 - **`AM_AGENT_OSLOG=play`** shows only the agent's `play>` lines (with masked values for leases,
   keys and stopping), light enough to leave on for long sessions; `AM_AGENT_OSLOG=1` shows all of
   the agent's log ([troubleshooting.md](troubleshooting.md), "Agent log").
@@ -300,7 +279,7 @@ trust winegcc's output.
   The scripts use `am_pids <exe>` (`bin/amd-env.sh`): a bracket pattern, only your processes, and
   only those whose `/proc/<pid>/maps` has the program from this prefix's app folder (Wine maps PE
   images by their Unix path), so other prefixes and editors do not count.
-- **Do not trust Wine's lifetime rules to match Windows.** All three song-switch crashes came
+- **Do not trust Wine's lifetime rules to match Windows.** The fast-switching crashes came
   from objects that Windows keeps alive (or lets go of) differently ([architecture.md](architecture.md),
   "Design notes").
 

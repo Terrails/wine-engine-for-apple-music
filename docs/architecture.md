@@ -167,10 +167,8 @@ library items only), so the wrapper does what a link does (`wrapper/src/play.c`)
 2. Find the actions on the page: the header item (`AlbumDetailHeaderLockup`, AdamId = album ID)
    whose action queues the whole album, and the song's row (`AlbumTrackLockup`, AdamId = song
    ID) whose action queues that track alone, followed by autoplay. The track list is complete
-   long before `IsLoading` clears (which also covers social and library extras), so the song
-   is looked for right away. About one navigation in a dozen ends on a loaded page without the
-   item; the wrapper navigates again (log `item not on the page after … ms, navigating
-   again`). It gives up after 10 s (HTTP 404).
+   long before `IsLoading` clears, so the song is looked for right away. About one navigation in
+   a dozen ends on a page without the item; the wrapper navigates again, and gives up after 10 s (404).
 3. **Song in its album** (the default): run the header's action, wait until the song appears
    among the *new* play-queue items (IDs above the highest one before), then jump to it with
    `PlayQueue.PlayPlayQueueItemAsync(id)` (`IPlayQueue` slot 13). The jump comes 0.3-0.6 s
@@ -213,7 +211,7 @@ the track's context menu, as the UI builds it (`wrapper/src/play.c`):
    Properties, Share. `IMenuItem`: 6 Id (empty for these), 9 Title (localised), 11 Segue.
 3. Run the Play Next item's Segue like a play action (`dispatch_action()`). The song appears in
    section 3 about 0.5 s later, before earlier Play Next items. `at=end` runs the Add to Queue
-   item's Segue instead; the song lands at the end of section 3 (measured after `queue=single`).
+   item's Segue instead; the song lands at the end of section 3.
 
    The item is picked by its title, in this order: the title in the app's UI language, the English
    title, and for Play Next only the item after the one naming the track. The localised titles come
@@ -223,16 +221,12 @@ the track's context menu, as the UI builds it (`wrapper/src/play.c`):
    looked up once per process. amshim's lookup (`mrt_lookup()` in `shim/ov_resources.c`) passes MRT
    Core a resource context whose `Language` is Wine's user locale followed by `en-US` (from `LANG` /
    `LC_ALL`, e.g. `de-DE;en-US`); MRT Core's default context would answer in English whatever the
-   locale. A locale the app's `resources.pri` lacks falls back to `en-US`. Not yet tried on the real
-   engine in another language. Add to Queue has no positional fallback, because the
+   locale. A locale the app's `resources.pri` lacks falls back to `en-US`. Add to Queue has no positional fallback, because the
    item in its place would be Create Station, which may replace playback (not tried). Without an
    Add to Queue item, `at=end` runs Play Next and then moves the new item behind the last other
    item of section 3 (`IPlayQueue` slot 14, waited for up to 2 s); if the move fails, the item is
-   deleted again and the move's HRESULT returned. `amd.log` shows `enqueue: menu titles from the
-   app's resources: ...` (once), `enqueue: <command> matched by resource|English title|position` and
-   `enqueue: moved queue item X after Y`. By the code of `AMP.Services.dll`
-   the menu builder adds Play, Shuffle, Play Next, Add to Queue and Create Station in that order, each
-   under its own condition.
+   deleted again and the move's HRESULT returned. `amd.log` shows which title matched
+   (`enqueue: <command> matched by resource|English title|position`).
 
 Building the menu calls `AMP::Utils::ClipboardContainsContentDescriptors()`, which asks WinRT's
 `Windows.ApplicationModel.DataTransfer.Clipboard`; Wine has no such class, the call throws
@@ -380,37 +374,22 @@ separate app preferences, while the ApplicationData settings (registry) are shar
 
 ## Design notes: why it works this way
 
-### Song-switch crashes: three causes
+### Audio client fixes for fast track switching
 
-Switching songs quickly used to kill the agent or the service after 5-30 switches. There were
-three separate causes; all are fixed.
+Without these, quick track switches killed the agent or the service within 5–30 switches.
 
-1. **Audio event handle signalled after close** (`shim/ampkg/audio.c`). Wine's mmdevapi timer
-   thread calls `SetEvent` on the handle passed to `IAudioClient::SetEventHandle` until the
-   client is destroyed. The app closes its handle earlier, which is fine on Windows because the
-   audio engine holds its own reference. Under Wine the handle value was reused, typically by
-   combase for the completion event of an outgoing COM call, and the stray `SetEvent` woke that
-   call before its reply arrived (`unmarshal_ORPCTHAT invalid flags`, then a null dereference).
-   ampkg patches Wine's `IAudioClient` vtable (found through a hooked
-   `CoCreateInstance(MMDeviceEnumerator)`) and gives Wine a duplicate of the handle, closed when
-   the client is released.
-2. **One leaked audio client per switch** (same file). The app never releases the
-   `IAudioSessionControl` it gets from `GetService`. In Wine that object holds a reference on
-   the audio client (on Windows it does not), so no client was ever destroyed: one more
-   PipeWire stream and timer thread per track. ampkg makes that reference weak: when the app
-   drops its last own reference the client is released for real, and the orphaned session
-   control's final release is swallowed.
-3. **CoreFoundation HALT in the service after about five minutes** (`FATAL exception 80000003`,
-   which also took the agent down). A dictionary was finalised twice in the store-bag code
-   during a bag refresh, a race in the app, and the refresh ran about twice a second:
-   `HttpResponse` freshness comes from `Headers.CacheControl.MaxAge`, else
-   `Content.Headers.Expires`, else `LastModified`, else "expires now", and amshim returned
-   nothing for all three. `shim/ov_httpheaders.c` implements them; the bag is now fetched once.
-   The race is still in the app; it is just no longer exercised hundreds of times. The
-   backtrace that found it came from `wrapper/src/cxxdbg.c`.
-
-After the fixes: 144 switches in 9 minutes (six songs in turn every 2.5 s) without a failed play
-or a dead process.
+1. **Event handle signalled after close** (`shim/ampkg/audio.c`). Wine's mmdevapi keeps calling
+   `SetEvent` on the handle from `IAudioClient::SetEventHandle` until the client is destroyed; the app
+   closes it earlier (fine on Windows, where the audio engine holds its own reference). The reused
+   handle value then woke an unrelated COM call early. ampkg patches Wine's `IAudioClient` vtable and
+   hands Wine a duplicate of the handle, closed with the client.
+2. **A leaked audio client per switch** (same file). The app never releases the
+   `IAudioSessionControl` from `GetService`, which in Wine (not Windows) holds a reference on the
+   client. ampkg makes that reference weak.
+3. **Store bag refreshed twice a second** (`shim/ov_httpheaders.c`). Without cache headers from amshim
+   every bag counted as expired at once, and each refresh risked an app race (a dictionary finalized
+   twice, `FATAL exception 80000003`). amshim implements `MaxAge`/`Expires`/`LastModified`, so the bag
+   is fetched once.
 
 ### No idle audio stream
 
@@ -426,34 +405,21 @@ while a track is loaded.
 
 ### winebth.sys is disabled
 
-Playback dropped out for a fraction of a second at regular intervals (seconds under load). The
-cause was wineserver saving the registry: Wine's Bluetooth driver records every device the host
+Wine's Bluetooth driver records every device the host
 sees under `HKLM\System\CurrentControlSet\Enum\WINEBTH` and never forgets one. With random
 address BLE devices around and constant scanning, one prefix had recorded over two thousand
 devices, 43 MB of `system.reg`. wineserver rewrites the registry every 30 s when HKLM changed
-and blocks every Wine thread meanwhile (about 0.4 s idle, up to 3.4 s under load), which empties
-the ~100 ms of audio buffers. The agent needs no Bluetooth, so `setup-prefix.sh` disables
+and blocks every Wine thread meanwhile (0.4–3.4 s), which empties the audio buffers: regular
+dropouts. The agent needs no Bluetooth, so `setup-prefix.sh` disables
 `winebth.sys` with a DLL override (setting `Services\winebth` `Start=4` does not stop it, it is
 a PnP bus driver) and deletes the recorded devices. A registry save then costs well under 50 ms.
 
 ### PULSE_LATENCY_MSEC=100
 
-Each track's audio client asks for a 10 ms shared-mode buffer; Wine makes it 30 ms with a 10 ms
-period, and opens the pulse stream with a target length (`tlength`) of 25 ms. pipewire-pulse
-turns that into a 256-frame quantum (5.3 ms) that also pulls the whole graph down. That leaves
-about 20 ms of slack: a late Wine push thread means a click. Measured on a null sink with
-`dev/gapmon.py` for 120 s under a CPU load of two busy loops per core (no load: no gaps):
-
-| Setting | Gaps per run |
-|---|---|
-| default (pulse target 25 ms, Wine buffer 30 ms) | 10, 70 |
-| Wine buffer 100 ms only (pulse target still 25 ms) | 79 |
-| `PULSE_LATENCY_MSEC=60` (target 45 ms) | 0, 2, 11, 0 |
-| `PULSE_LATENCY_MSEC=100` (target 70 ms) | 0, 0 |
-
-So the agent fills fast enough; what runs dry is the pulse side. `bin/amd` sets 100 unless
-you set it. It costs about 70 ms of output delay, which nothing here needs to avoid, and it
-stops the stream from forcing the whole PipeWire graph to 256-frame cycles.
+Wine opens each track's pulse stream with a 25 ms target length; pipewire-pulse turns that into a
+256-frame quantum for the whole graph, leaving ~20 ms of slack, so a late Wine thread means a click
+(under CPU load: 10–70 gaps in 120 s). With `PULSE_LATENCY_MSEC=100` (target 70 ms) there were none.
+`bin/amd` sets it unless you do; it costs ~70 ms of output delay.
 
 ### NdrStubCall3 is renamed to NdrStubCall2
 

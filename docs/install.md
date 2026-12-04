@@ -249,7 +249,7 @@ What the script does, in order:
    library and everything else it writes stays inside the prefix.
 6. Turns Wine's crash dialog off and disables Wine's Bluetooth driver `winebth.sys`, deleting the
    devices it recorded (it records every Bluetooth device the host sees in the registry, and the
-   growing registry makes playback stutter; see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)).
+   growing registry makes playback stutter).
 7. Installs the app into `C:\Program Files\AppleMusic` in the prefix (`tools/installapp.py`): the
    folder is built anew from the unpacked package, with the package's percent-encoded file names
    decoded as the Windows installer does (`Black & White.icc`, not `Black%20%26%20White.icc`) and

@@ -29,8 +29,7 @@ otherwise.
 | experiments | `$AM_LOG_DIR/lab.log`, `$AM_LOG_DIR/<name>.log` | `dev/lab.sh`, `dev/run-agent.sh` ([development.md](development.md)) |
 
 `bin/amd` rotates the logs after it has taken the prefix's lock (below), so a second start never
-moves the log of a service that still runs. An `amd.prev.log` from an older version joins the
-rotation (as the run before `amd.1.log`).
+moves the log of a service that still runs.
 
 Lines from `amd.exe` (`wrapper:`, `oslog[n]:`, `asl[n]:`), from the agent (`applog[n]:`) and from
 `libampulse.so` (`ampulse:`) start with the local time, `HH:MM:SS.mmm`. Wine's own `err:`/`fixme:`
@@ -180,7 +179,7 @@ and agent state each second. Against the mock, `POST /mock/hang` does the same
 
 ## Crackling, clicks or dropouts
 
-Two causes have been found; check both.
+Two known causes; check both.
 
 1. **Registry saves block Wine (dropouts of a fraction of a second, at intervals of about 30 s,
    longer under load).** Wine's Bluetooth driver records every Bluetooth device the host sees in
@@ -293,15 +292,14 @@ keep-alives.
 ## Agent log
 
 The agent's own log (cloud library, database, playback) goes into `amd.log` as
-`HH:MM:SS.mmm applog[n]:` lines (so a grep for `^applog` no longer matches) with
+`HH:MM:SS.mmm applog[n]:` lines with
 
 ```sh
 AM_AGENT_OSLOG=1 bin/amd      # every message
 AM_AGENT_OSLOG=play bin/amd   # only the playback ("play>") lines, light enough for long sessions
 ```
 
-Each message is one line (line breaks in it become spaces), written whole up to about 3 KB; long
-messages no longer end the agent's logging. Most lines are format strings only: `bin/amd` removes
+Each message is one line (line breaks in it become spaces), written whole up to about 3 KB. Most lines are format strings only: `bin/amd` removes
 `AM_OSLOG_ARGS`, so no values are expanded. The exception are the playback lines about leases,
 keys and stopping (`play> lease>`, `play> avcff>`, `play> cm>`, `play> stop>`, `play> license>`):
 their values are shown, with anything that looks like an e-mail address and every number of 9 or
