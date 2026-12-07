@@ -258,6 +258,9 @@ agent's audio streams does, as `HH:MM:SS.mmm ampulse: stream <n> ...` lines in `
 
 ## Hi-res reaches the DAC at 48 kHz
 
+`python3 -I dev/audio-rates.py -w` shows every step at once: the decoded rate, the engine's stream,
+the sink, the device's real rate and where it is resampled.
+
 `status` shows the decoded rate (`sampleRate`, e.g. `"96"`), not the output rate. The agent resamples
 to the mix format, which Wine fixes per run at the rate the sink had when the agent started (usually
 48 kHz). Check the output with `pactl list sink-inputs` (`Sample Specification` of "Apple Music")

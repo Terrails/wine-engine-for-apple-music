@@ -101,7 +101,7 @@ repository; it is produced on your machine.
 | `shim/ampkg/` | `ampkg.dll`, one file per topic (overview in `ampkg.h`) |
 | `shim/ps/`, `shim/certreq/`, `shim/webauthn/`, `shim/bcp47mrm/` | `amps.dll`, `amcertreq.dll`, the two stubs ([shims.md](shims.md)) |
 | `tools/` | build-time tools: `gen.py` + `wmd.py` (metadata → C), `winmd.py` + `q` (metadata query), `fetch-metadata.sh`, `addimport.py` (adds an import to a PE file), `addroot.c` (adds a certificate to the prefix's Root store), `geniids.py`, `genagentreg.py` (the agent's COM registration from the package's `AppxManifest.xml`), `codehash.py` + `known-build.txt` (the package check, below), `installapp.py` (the app folder with decoded file names) |
-| `dev/` | experiments and diagnostics: `lab/lab.c` + `lab.sh`, `run-agent.sh`, `dbg-agent.sh`, `disfn.py`, `gapmon.py`, `pausetest.sh`, `longrun.sh` |
+| `dev/` | experiments and diagnostics: `lab/lab.c` + `lab.sh`, `run-agent.sh`, `dbg-agent.sh`, `disfn.py`, `gapmon.py`, `audio-rates.py`, `pausetest.sh`, `longrun.sh` |
 | `test/mock-daemon.mjs` | the mock service ([api.md](api.md)) |
 | `docs/` | this documentation |
 
@@ -218,6 +218,11 @@ needs the service running; `disfn.py` only reads files.
   disassembly of one function from an `llvm-objdump -d` listing of the same file, with imports
   and strings resolved. Without `--all` only calls, returns and lines that reference data are
   shown. Use it to read what the app does around an address from a backtrace.
+- **`dev/audio-rates.py [-w [seconds]]`** (run with `python3 -I`; needs `pactl` with `-f json`):
+  shows the sample rate at each step, from what the app decodes (`status`) through the engine's
+  stream and the sink to the rate ALSA runs the device at (`hw_params`), the service's
+  `AM_AUDIO_RATE`, and where it is resampled (`Chain`). `-w` refreshes it. Read-only; use it to check
+  `AM_AUDIO_RATE` (troubleshooting.md, "Hi-res reaches the DAC at 48 kHz").
 - **`dev/gapmon.py <seconds> [--sink <name>] [--no-stream]`** (run with `python3 -I`): watches the
   engine's audio. It logs `SILENCE` (digital silence of 5 ms or more inside music on the sink's
   monitor, with the track position from the service), `GAP` (silence on the engine's own stream),
