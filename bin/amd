@@ -46,9 +46,9 @@ fi
 # graph down to 256-frame cycles. Costs ~70 ms of output delay; nothing here needs lip sync.
 export PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-100}"
 set +e
-# A start-up crash (about 1 in 30 starts, KNOWN_ISSUES.md) ends amd.exe before "SERVE ready"
-# with exit 5 or similar: start it again, twice at most. Normal exits (0, 1, 2), signals and a run
-# that was ready are final.
+# A start-up crash (rare with Microsoft's vcruntime140_1, KNOWN_ISSUES.md) ends amd.exe before
+# "SERVE ready" with exit 5 or similar: start it again, twice at most. Normal exits (0, 1, 2),
+# signals and a run that was ready are final.
 tries=1
 while :; do
     env AM_ACCEPT_WELCOME=1 WINEDEBUG="${AMD_WINEDEBUG:-err}" \

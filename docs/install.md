@@ -41,6 +41,7 @@ Minimum, in short:
 | libpulse development headers (`pulse/stream.h`) | `libampulse.so` (names the audio stream after the track, keeps its mute) | any recent version |
 | A C compiler (`cc`) and `make` | `libampulse.so`, the build | any recent version |
 | `winetricks` | installs `vcrun2022`, `dxvk` and the `sandbox` setting into the prefix | tested: 20260125. Old distribution packages may fail to download components. |
+| `cabextract` | takes three runtime DLLs that `vcrun2022` leaves as Wine's out of Microsoft's installer ([shims.md](shims.md#winetricks-components)) | any; winetricks needs it too |
 | Python 3 with `dnfile` and `pefile` (`requirements.txt`) | the WinRT metadata code generator and the PE patching tools | tested: Python 3.14 with the pinned dnfile 0.18.0 and pefile 2024.8.26. Older Python versions are untested. |
 | `unzip`, `curl`, `sha256sum` | unpacking the MSIX and the NuGet metadata, downloads, checksums | any |
 | `flock` (util-linux) | the per-prefix lock of `bin/amd` and the scripts that change the prefix | any; part of the base system on most distributions |
@@ -65,9 +66,9 @@ Why these exact pieces:
   the search.
 
 `setup-prefix.sh` checks the tools it needs (Wine and its build tools, a test compile with
-`winegcc` for the PE cross compiler, winetricks, `unzip`, `curl`, `sha256sum`, the C compiler,
-`make` and `flock`, the libpulse headers, PulseAudio or PipeWire-pulse, and a Python that can import
-`dnfile`) before it changes anything, and lists what is missing. To run only this check, after
+`winegcc` for the PE cross compiler, winetricks, `cabextract`, `unzip`, `curl`, `sha256sum`, the C
+compiler, `make` and `flock`, the libpulse headers, PulseAudio or PipeWire-pulse, and a Python that
+can import `dnfile`) before it changes anything, and lists what is missing. To run only this check, after
 cloning (below):
 
 ```sh
@@ -83,7 +84,7 @@ Arch's `wine` package follows the Wine development releases and contains `winegc
 the headers.
 
 ```sh
-sudo pacman -S --needed wine winetricks libpulse gnutls base-devel clang lld unzip curl git python
+sudo pacman -S --needed wine winetricks cabextract libpulse gnutls base-devel clang lld unzip curl git python
 ```
 
 (`mingw-w64-gcc` instead of `clang lld` works too.)
@@ -97,7 +98,7 @@ your Fedora release.
 ```sh
 sudo dnf config-manager addrepo --from-repofile=https://dl.winehq.org/wine-builds/fedora/43/winehq.repo
 sudo dnf install winehq-devel wine-devel-devel
-sudo dnf install winetricks pulseaudio-libs-devel gcc make clang lld unzip curl git python3
+sudo dnf install winetricks cabextract pulseaudio-libs-devel gcc make clang lld unzip curl git python3
 ```
 
 ### Debian and Ubuntu
@@ -109,7 +110,7 @@ then:
 
 ```sh
 sudo apt install --install-recommends winehq-devel wine-devel-dev
-sudo apt install winetricks libpulse-dev build-essential clang lld unzip curl git python3 python3-venv
+sudo apt install winetricks cabextract libpulse-dev build-essential clang lld unzip curl git python3 python3-venv
 ```
 
 `winehq-devel` links `wine`, `winegcc`, `widl` and friends into `/usr/bin`; `wine-devel-dev`
@@ -244,9 +245,11 @@ What the script does, in order:
    desktop files or file associations for this prefix to your desktop. The app is not meant to be
    started from a menu, and its file types should not open in it. Then it runs
    `winetricks -q vcrun2022 dxvk`, then `winetricks -q sandbox`: the Microsoft Visual C++
-   2015-2022 runtime the app needs, DXVK, and `sandbox`, which unlinks the prefix's
-   Documents/Music folders from your home directory and removes the `Z:` drive, so the app's
-   library and everything else it writes stays inside the prefix.
+   2015-2022 runtime the app needs (plus Microsoft's `msvcp140`, `msvcp140_2` and
+   `vcruntime140_1`, which `vcrun2022` leaves as Wine's, from the same installer), DXVK, and
+   `sandbox`, which unlinks the prefix's Documents/Music folders from your home directory and
+   removes the `Z:` drive, so the app's library and everything else it writes stays inside the
+   prefix.
 6. Turns Wine's crash dialog off and disables Wine's Bluetooth driver `winebth.sys`, deleting the
    devices it recorded (it records every Bluetooth device the host sees in the registry, and the
    growing registry makes playback stutter).

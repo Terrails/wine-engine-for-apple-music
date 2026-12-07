@@ -21,7 +21,8 @@
 #   - download the Apple Root CA (apple.com, SHA-256 checked) and the Windows SDK / Windows App SDK
 #     metadata (nuget.org, tools/fetch-metadata.sh), build the wrapper and all shims; nothing up
 #     to here runs Wine or touches the prefix
-#   - create the prefix (no desktop menu entries/file associations); winetricks vcrun2022 dxvk,
+#   - create the prefix (no desktop menu entries/file associations); winetricks vcrun2022 dxvk
+#     (then Microsoft's msvcp140, msvcp140_2, vcruntime140_1, which vcrun2022 leaves as Wine's),
 #     then sandbox; crash dialog off; no Bluetooth
 #   - install the app into "C:\Program Files\AppleMusic" (file names decoded, nothing left from an
 #     older package); AMPLibraryAgent.exe gets ampkg.dll
@@ -69,7 +70,7 @@ trap 'exit 143' TERM
 
 # ---- preflight ----
 missing=
-for t in wine wineboot wineserver winegcc widl winetricks unzip curl sha256sum cc make flock; do
+for t in wine wineboot wineserver winegcc widl winetricks cabextract unzip curl sha256sum cc make flock; do
     command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
 done
 command -v pactl >/dev/null 2>&1 || command -v pipewire-pulse >/dev/null 2>&1 ||
@@ -230,6 +231,25 @@ WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\DllOverrides' /v winemenubuilder
 # The steps below therefore pass only C: paths to Wine programs.
 STEP="winetricks -q vcrun2022 dxvk"
 WINEDEBUG=-all winetricks -q vcrun2022 dxvk 9>&-
+# vcrun2022 leaves three x64 DLLs as Wine's builtins: Microsoft's installer does not replace a file
+# with a higher version, Wine stamps its builtins higher, and winetricks' own fix-up looks for
+# "msvcp140.dll" where the installer's cab holds "msvcp140.dll_amd64". With Wine's
+# vcruntime140_1 (C++ exception handling on x64) next to Microsoft's vcruntime140, about 1 start in
+# 50 crashed before the service was ready (KNOWN_ISSUES.md). Take them from the installer winetricks
+# just downloaded.
+STEP="Microsoft's msvcp140, msvcp140_2, vcruntime140_1 (from winetricks' vc_redist.x64.exe)"
+redist="${WINETRICKS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/winetricks}/vcrun2022/vc_redist.x64.exe"
+TMPD="$(mktemp -d)"
+cabextract -q -d "$TMPD/outer" "$redist"
+for c in "$TMPD"/outer/*; do cabextract -q -d "$TMPD/inner" -F '*.dll_amd64' "$c" 2>/dev/null || true; done
+sys32="$WINEPREFIX/drive_c/windows/system32"
+for f in msvcp140 msvcp140_2 vcruntime140_1; do
+    if [ ! -f "$TMPD/inner/$f.dll_amd64" ] || grep -aq 'Wine builtin DLL' "$TMPD/inner/$f.dll_amd64"; then
+        echo "error: no Microsoft $f.dll in $redist" >&2; exit 1
+    fi
+    cp "$TMPD/inner/$f.dll_amd64" "$sys32/$f.dll"
+done
+rm -rf "$TMPD"; TMPD=
 STEP="winetricks -q sandbox"
 WINEDEBUG=-all winetricks -q sandbox 9>&-
 # no "program crashed" dialog: crashes are in the logs

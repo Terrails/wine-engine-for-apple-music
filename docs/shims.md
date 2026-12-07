@@ -246,7 +246,15 @@ so everything after them runs against the final layout:
   against `msvcp140.dll`/`vcruntime140.dll`. On Windows they come from the VCLibs framework
   packages the MSIX declares as dependencies (`Microsoft.VCLibs.140.00` and its UWPDesktop
   variant), which are not inside the MSIX. winetricks installs Microsoft's own runtime instead
-  of relying on Wine's builtin one.
+  of relying on Wine's builtin one, except for three x64 DLLs: `msvcp140.dll`, `msvcp140_2.dll`
+  and `vcruntime140_1.dll` stay Wine's, because Microsoft's installer does not replace a file
+  with a higher version number, Wine stamps its builtins higher, and winetricks' own fix-up asks
+  the cab for `msvcp140.dll` where the file is named `msvcp140.dll_amd64` (winetricks 20260125).
+  `setup-prefix.sh` therefore copies these three from the installer winetricks downloaded
+  (`cabextract`). Wine's `vcruntime140_1` (C++ exception handling on x64) next to Microsoft's
+  `vcruntime140` is the likely cause of the start-up crash in KNOWN_ISSUES.md: in 150 cold starts
+  each, 3 crashed before `SERVE ready` with Wine's DLLs and none with Microsoft's (few enough
+  crashes that chance is not ruled out).
 - **`dxvk`**: Direct3D 11 / DXGI on Vulkan. The agent's media stack (`AVFoundationCF.dll`,
   `CoreVideo.dll`) uses Direct3D 11. DXVK is the implementation most Wine setups run; the
   project is tested with it, and audio playback has not been tested on Wine's own wined3d.

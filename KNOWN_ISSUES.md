@@ -120,9 +120,12 @@ own risk.
 ### Rare crashes
 
 - `FATAL exception 80000003`: a race in the app's store bag code (a dictionary finalized twice).
-- About 1 in 30 starts, exit code 5 before `SERVE ready`: a C++/WinRT coroutine resumed twice after a
-  cross-apartment call returned early (`err:ole:unmarshal_ORPCTHAT invalid flags 0x30000`); cause not
-  found. `bin/amd` restarts it (twice at most).
+- Exit code 5 or similar before `SERVE ready`: a C++/WinRT coroutine resumed twice after a
+  cross-apartment call returned early (`err:ole:unmarshal_ORPCTHAT invalid flags 0x30000`). Seen with
+  Wine's `vcruntime140_1.dll` (3 crashes in 150 starts, one of them exit 84 without that line);
+  `setup-prefix.sh` now installs Microsoft's, and 150 starts with it had none. A prefix set up
+  before that keeps Wine's until `setup-prefix.sh` runs again. `bin/amd` still restarts a start
+  that fails this way (twice at most).
 - Once in ~2,300 pages: a read of a released JavaScript value (`JSValueIsObject`).
 
 **Workaround:** start the service again.
