@@ -10,6 +10,7 @@
  *   crypto.c     CryptoAPI fixes for the push service's client certificate (key handle, key storage)
  *   audio.c      IAudioClient lifetime fixes (event handle, leaked session controls)
  *   audio_idle.c the agent's silent start-up stream kept without a real stream
+ *   audio_rate.c optional: each track's audio client at the track's sample rate (AM_AUDIO_RATE=track)
  *   applog.c     optional: the process's os_log on the Wine log (AM_AGENT_OSLOG=1)
  *   handles.c    optional: handle misuse diagnostics (AM_HANDLE_DEBUG=1)
  *   main.c       the patching machinery, DllMain */
@@ -55,3 +56,11 @@ BOOL qc_SetEventHandle(void *client, HANDLE event, HRESULT *hr);
 BOOL qc_GetService(void *client, const GUID *iid, void **obj, HRESULT *hr);
 /* the client is gone (its final Release returned 0) */
 void qc_released(void *client);
+
+/* audio_rate.c: optional (AM_AUDIO_RATE=track or trace); hooks decided by name (NULL = not hooked),
+ * the GetMixFormat/Initialize wrappers installed after idle_patch_vtbl, and a released client */
+void rate_init(void);
+void *rate_hook(const char *name);
+void rate_patch_vtbl(void **vtbl);
+void rate_patch_enum(void **vtbl);   /* IMMDeviceEnumerator: notification clients */
+void rate_client_gone(void *client);

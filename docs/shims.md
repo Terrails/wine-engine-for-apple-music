@@ -68,6 +68,11 @@ hot-patches the implementations in kernelbase so direct callers see the same, an
 - **`audio_idle.c`: the idle stream.** The agent's silent start-up audio client is answered
   without a real stream (it is created on demand if real audio ever arrives);
   `AM_AUDIO_IDLE_STREAM=1` turns this off. *App-specific and cosmetic.*
+- **`audio_rate.c`: per-track output rate** (opt-in, `AM_AUDIO_RATE=track`; `trace` only logs).
+  Hooks CoreMedia's imports of `AudioQueueNewOutput`/`Start`/`Dispose`, wraps the IAudioClient
+  vtable's `GetMixFormat` and `Initialize` (after `audio_idle.c`'s) and the device enumerator's
+  `Register`/`UnregisterEndpointNotificationCallback`, so the agent opens each track at its own
+  rate ([architecture.md](architecture.md), "Audio"). *App-specific.*
 - **`crypto.c`: the push service's TLS client certificate.** The push service
   (`ApplePushDirect.dll`) makes an RSA key pair, has a client certificate issued for it and
   connects to the push courier with it. Three Wine differences broke that, each fatally

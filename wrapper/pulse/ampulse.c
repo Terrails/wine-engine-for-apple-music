@@ -43,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <pulse/def.h>
@@ -484,7 +485,8 @@ static unsigned mix_rate(void)
         rate = end && !*end && r >= 8000 && r <= 768000 ? (unsigned)r : 0;
         done = 1;
         if (rate) say("mix format rate %u Hz (AM_AUDIO_RATE)", rate);
-        else if (e && *e && strcmp(e, "0")) say("AM_AUDIO_RATE=%s ignored (8000 to 768000 Hz)", e);
+        else if (e && *e && strcmp(e, "0") && strcasecmp(e, "track") && strcasecmp(e, "trace"))
+            say("AM_AUDIO_RATE=%s ignored (8000 to 768000 Hz, or track)", e);   /* track/trace: ampkg's */
     }
     return rate;
 }

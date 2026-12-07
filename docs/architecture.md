@@ -321,7 +321,24 @@ server; nothing in this project touches the decoded audio.
   192 kHz in runs that started while the sink was at 192 kHz. Hi-res tracks then reached PipeWire
   resampled to 48 kHz. With `AM_AUDIO_RATE` set, `libampulse.so` creates that probe at the given
   rate and drops `PA_STREAM_FIX_RATE`, so every device's mix format, and the agent's output, is
-  that rate. Because the probe runs once per process, the rate cannot follow each track.
+  that rate. Because the probe runs once per process, that rate cannot follow each track.
+- **Per-track rate** (`AM_AUDIO_RATE=track`, `shim/ampkg/audio_rate.c`). The path is
+  AVFoundationCF, CoreMedia (FigAudioQueue), CoreAudioToolbox (AudioQueue, AUWASAPI with its
+  `CAWASAPIEngine`), IAudioClient. On a format change the engine is made anew: it reads
+  `GetMixFormat` on a temporary client, then `Initialize`s the real client (another thread) with
+  that format. CoreMedia creates the track's AudioQueue with the source format before that
+  (`AudioQueueNewOutput`, which CoreMedia imports by name), so ampkg hooks it and answers
+  `GetMixFormat` (IAudioClient vtable slot 8) with the newest live queue's rate. ampkg's
+  `Initialize` wrapper (slot 3) remembers each client's rate, because Wine's own `Initialize`
+  compares the format with `GetMixFormat` of that client. A track that starts on a lower
+  rendition (AAC at 48 kHz) and switches to lossless a few seconds in gets a second queue on the
+  open device, with no new `GetMixFormat`: when that queue takes over, ampkg calls the engines'
+  `IMMNotificationClient::OnPropertyValueChanged(PKEY_AudioEngine_DeviceFormat)` (captured from
+  `RegisterEndpointNotificationCallback`), and `CAWASAPIEngine` re-reads the mix format and
+  re-opens its client on its own dispatch queue. Measured: 44.1/96 kHz tracks, skips, gapless within a format (one stream), a natural
+  44.1 to 96 kHz transition and the rendition switch, all with `Initialize` succeeding, correct
+  speed and no underflows. The AAC player (ITPlayer) opens AudioUnits itself, with no queue, so it
+  gets the newest queue's rate or Wine's.
 - **Diagnostics.** `libampulse.so` also chains winepulse's stream callbacks and counts in
   `pa_stream_write` (one pass over the buffer for its peak, no allocation or I/O), and logs from the
   mainloop's poll function: connect, cork and uncork, underflows, write gaps, silence or no writes

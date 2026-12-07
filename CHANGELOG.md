@@ -31,7 +31,8 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   (`libampulse.so`), which also logs stream diagnostics (`AM_AUDIO_DIAG`) and refuses record streams
   (`AM_AUDIO_CAPTURE=1` allows them); `PULSE_LATENCY_MSEC=100` by default against clicks.
   `AM_AUDIO_RATE` (opt-in, e.g. `192000`) sets the agent's output rate for the run (by default
-  Wine's mix format, usually 48 kHz), so hi-res can reach the DAC above 48 kHz.
+  Wine's mix format, usually 48 kHz), so hi-res can reach the DAC above 48 kHz;
+  `AM_AUDIO_RATE=track` (ampkg) opens each track at its own rate instead.
 - `bin/amd`: one service per prefix (`amd.lock`), restarts after a start-up crash (twice at most),
   keeps 5 runs of logs with wall-time stamps, a heartbeat and suspend detection, and ends the
   prefix's Wine session after `/quit`.

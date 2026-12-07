@@ -261,10 +261,14 @@ agent's audio streams does, as `HH:MM:SS.mmm ampulse: stream <n> ...` lines in `
 `status` shows the decoded rate (`sampleRate`, e.g. `"96"`), not the output rate. The agent resamples
 to the mix format, which Wine fixes per run at the rate the sink had when the agent started (usually
 48 kHz). Check the output with `pactl list sink-inputs` (`Sample Specification` of "Apple Music")
-and the sink's rate with `pactl list sinks short`. To output above 48 kHz, set `AM_AUDIO_RATE`
-(e.g. `192000`) and restart the service; `amd.log` then shows `ampulse: mix format rate 192000 Hz`.
-If the sink stays at 48 kHz, another stream holds the PipeWire graph or the rate is not in
-PipeWire's `clock.allowed-rates` (`pw-metadata -n settings`).
+and the DAC's real rate in `/proc/asound/card*/pcm*p/sub*/hw_params` (or `pw-top`). To output above
+48 kHz, set `AM_AUDIO_RATE=track` (each track at its own rate; `amd.log` shows
+`ampkg: rate ... output <n> Hz`) or a fixed rate such as `192000` (`ampulse: mix format rate 192000 Hz`)
+and restart the service. `AM_AUDIO_RATE=trace` logs, per queue and client, what `track` would do.
+If the sink stays at another rate, another stream holds the PipeWire graph (a browser tab keeps one
+open: `pw-top` lists it on the same device) or the rate is not in PipeWire's
+`clock.allowed-rates` (`pw-metadata -n settings`; its `clock.rate` is only the default, not the
+running rate).
 
 ## The mixer shows the wrong name
 

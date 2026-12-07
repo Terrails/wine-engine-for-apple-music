@@ -173,6 +173,7 @@ static ULONG WINAPI my_ac_Release(void *client)
             break;
         }
     if (!ref) qc_released(client);
+    if (!ref) rate_client_gone(client);
     if (!ref)
         for (i = 0; i < ARRAY_SIZE(ac_events); i++)
             if (ac_events[i].client == client)
@@ -208,6 +209,8 @@ static void patch_audio_client(void *unk)
                 real_ac_SetEventHandle = vtbl[13];
                 real_ac_GetService = vtbl[14];
                 idle_patch_vtbl(vtbl);
+                rate_patch_vtbl(vtbl);      /* after: its Initialize wrapper calls the idle one */
+                rate_patch_enum(*enumerator);
                 vtbl[14] = my_ac_GetService;
                 vtbl[13] = my_ac_SetEventHandle;
                 vtbl[2] = my_ac_Release;

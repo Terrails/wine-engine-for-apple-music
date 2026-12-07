@@ -42,8 +42,9 @@ Working:
   and **lossless (ALAC)**. The quality setting (`aac`, `lossless`, `hires`) is kept by the engine
   across restarts. Hi-Res Lossless is decoded at its own rate (e.g. 96 kHz), but the app
   resamples its output to the device's mix format, which Wine fixes at the sink's rate when the agent
-  starts (usually 48 kHz). Opt in with `AM_AUDIO_RATE=192000` to output at 192 kHz (measured: a
-  96 kHz track reached the USB DAC at 192 kHz, no underflows; [configuration.md](docs/configuration.md)).
+  starts (usually 48 kHz). Opt in with `AM_AUDIO_RATE=track` to open each track at its own rate
+  (measured: 44.1 and 96 kHz tracks reached the USB DAC unresampled, no underflows), or with a
+  fixed rate such as `AM_AUDIO_RATE=192000` ([configuration.md](docs/configuration.md)).
 - Playing a song in its album (next/previous follow the album), playing a whole album, pause,
   resume, stop, next, previous, seek, volume.
 - Gapless transitions inside the engine's queue (between tracks of the same audio format),

@@ -12,7 +12,7 @@ static void *find_hook(const char *name)
     unsigned int i;
     void *fn;
     if ((ULONG_PTR)name <= 0xffff) return NULL;
-    if ((fn = applog_hook(name)) || (fn = handles_hook(name))) return fn;
+    if ((fn = applog_hook(name)) || (fn = handles_hook(name)) || (fn = rate_hook(name))) return fn;
     for (i = 0; i < ARRAY_SIZE(hook_tables); i++)
         for (h = hook_tables[i]; h->name; h++)
             if (!strcmp(h->name, name)) return h->fn;
@@ -184,6 +184,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
         DisableThreadLibraryCalls(inst);
         applog_init();
         handles_init();
+        rate_init();
         init(inst);
     }
     return TRUE;

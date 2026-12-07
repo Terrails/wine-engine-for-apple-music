@@ -64,12 +64,14 @@ With `lossless`/`hires` some tracks start as `other` and switch to lossless ~3 s
 app's own player). `format` is `unknown` until the first sound (with AAC for ~3 s); `bitDepth` is often
 empty. Playback is not affected.
 
-### Output sample rate is fixed per run
+### Output sample rate: 48 kHz unless `AM_AUDIO_RATE` is set
 
 The agent resamples every track to the device's mix format: by default the rate the sink had when the
-agent started (usually 48 kHz), so hi-res is not heard above it. `AM_AUDIO_RATE` sets that rate
-([configuration.md](docs/configuration.md)), but it stays fixed for the run: it never follows the
-track's rate, lower-rate tracks are upsampled, and changing it needs a service restart.
+agent started (usually 48 kHz), so hi-res is not heard above it. `AM_AUDIO_RATE=track` opens each
+track at its own rate; a number fixes one rate for the run ([configuration.md](docs/configuration.md)).
+With `track`, a track that starts on a lower rendition is re-opened at the lossless rate a few seconds
+in (the stream is closed and opened again), and AAC through the AAC player plays at the last lossless track's rate
+or Wine's. PipeWire still resamples when another stream holds the device at another rate.
 
 ## Engine
 
