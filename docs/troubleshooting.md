@@ -267,7 +267,10 @@ to the mix format, which Wine fixes per run at the rate the sink had when the ag
 and the DAC's real rate in `/proc/asound/card*/pcm*p/sub*/hw_params` (or `pw-top`). To output above
 48 kHz, set `AM_AUDIO_RATE=track` (each track at its own rate; `amd.log` shows
 `ampkg: rate ... output <n> Hz`) or a fixed rate such as `192000` (`ampulse: mix format rate 192000 Hz`)
-and restart the service. `AM_AUDIO_RATE=trace` logs, per queue and client, what `track` would do.
+and restart the service. `AM_AUDIO_RATE=trace` logs, per queue and client, what `track` would do. With `track`, each engine
+open logs one line, `ampkg: rate ... device format <n> Hz (<reason>; Wine <m> Hz; queues: ...)`, and a
+rendition switch logs `takeover:` or `start:` with the engines signalled; a track at the wrong rate
+shows there which queue was used. AAC (the AAC player) is always 44.1 kHz.
 If the sink stays at another rate, another stream holds the PipeWire graph (a browser tab keeps one
 open: `pw-top` lists it on the same device) or the rate is not in PipeWire's
 `clock.allowed-rates` (`pw-metadata -n settings`; its `clock.rate` is only the default, not the

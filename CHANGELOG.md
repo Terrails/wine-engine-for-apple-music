@@ -32,7 +32,10 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   (`AM_AUDIO_CAPTURE=1` allows them); `PULSE_LATENCY_MSEC=100` by default against clicks.
   `AM_AUDIO_RATE` (opt-in, e.g. `192000`) sets the agent's output rate for the run (by default
   Wine's mix format, usually 48 kHz), so hi-res can reach the DAC above 48 kHz;
-  `AM_AUDIO_RATE=track` (ampkg) opens each track at its own rate instead.
+  `AM_AUDIO_RATE=track` (ampkg) opens each track at its own rate instead; the rate comes from the
+  queue CoreMedia just created for the engine (not the newest, often the next track's preload), a
+  re-open after a rendition switch from the newest started queue, and the AAC player's output unit
+  (crossfade) always opens at 44.1 kHz and is never re-opened by ampkg (never signalled).
 - `bin/amd`: one service per prefix (`amd.lock`), restarts after a start-up crash (twice at most),
   keeps 5 runs of logs with wall-time stamps, a heartbeat and suspend detection, and ends the
   prefix's Wine session after `/quit`.

@@ -70,8 +70,9 @@ The agent resamples every track to the device's mix format: by default the rate 
 agent started (usually 48 kHz), so hi-res is not heard above it. `AM_AUDIO_RATE=track` opens each
 track at its own rate; a number fixes one rate for the run ([configuration.md](docs/configuration.md)).
 With `track`, a track that starts on a lower rendition is re-opened at the lossless rate a few seconds
-in (the stream is closed and opened again), and AAC through the AAC player plays at the last lossless track's rate
-or Wine's. PipeWire still resamples when another stream holds the device at another rate.
+in (the stream is closed and opened again). AAC through the AAC player (the only player that crossfades)
+always plays at 44.1 kHz, which is every catalogue AAC track's rate; an AAC track at another rate would be
+resampled to 44.1 kHz. PipeWire still resamples when another stream holds the device at another rate.
 
 ## Engine
 

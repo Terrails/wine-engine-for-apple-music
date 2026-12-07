@@ -72,7 +72,9 @@ hot-patches the implementations in kernelbase so direct callers see the same, an
   Hooks CoreMedia's imports of `AudioQueueNewOutput`/`Start`/`Dispose`, wraps the IAudioClient
   vtable's `GetMixFormat` and `Initialize` (after `audio_idle.c`'s) and the device enumerator's
   `Register`/`UnregisterEndpointNotificationCallback`, so the agent opens each track at its own
-  rate ([architecture.md](architecture.md), "Audio"). *App-specific.*
+  rate ([architecture.md](architecture.md), "Audio"). It also hooks `AudioComponentInstanceNew`
+  to recognise the AAC player's output unit (made from the agent exe), which gets 44.1 kHz and is
+  never signalled. *App-specific.*
 - **`crypto.c`: the push service's TLS client certificate.** The push service
   (`ApplePushDirect.dll`) makes an RSA key pair, has a client certificate issued for it and
   connects to the push courier with it. Three Wine differences broke that, each fatally

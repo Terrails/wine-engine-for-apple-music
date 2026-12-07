@@ -328,17 +328,31 @@ server; nothing in this project touches the decoded audio.
   `GetMixFormat` on a temporary client, then `Initialize`s the real client (another thread) with
   that format. CoreMedia creates the track's AudioQueue with the source format before that
   (`AudioQueueNewOutput`, which CoreMedia imports by name), so ampkg hooks it and answers
-  `GetMixFormat` (IAudioClient vtable slot 8) with the newest live queue's rate. ampkg's
+  `GetMixFormat` (IAudioClient vtable slot 8) with a queue's rate (below). ampkg's
   `Initialize` wrapper (slot 3) remembers each client's rate, because Wine's own `Initialize`
   compares the format with `GetMixFormat` of that client. A track that starts on a lower
   rendition (AAC at 48 kHz) and switches to lossless a few seconds in gets a second queue on the
-  open device, with no new `GetMixFormat`: when that queue takes over, ampkg calls the engines'
+  open device, with no new `GetMixFormat`: when that queue takes over (or starts on an engine kept
+  open by a preload), ampkg calls the queue engines'
   `IMMNotificationClient::OnPropertyValueChanged(PKEY_AudioEngine_DeviceFormat)` (captured from
   `RegisterEndpointNotificationCallback`), and `CAWASAPIEngine` re-reads the mix format and
-  re-opens its client on its own dispatch queue. Measured: 44.1/96 kHz tracks, skips, gapless within a format (one stream), a natural
+  re-opens its client on its own dispatch queue.
+
+  Which rate `GetMixFormat` answers: a new engine registers its notification client and asks on the
+  same thread, within a millisecond, right after CoreMedia created its queue there, so it gets that
+  queue's rate (not the newest queue: CoreMedia creates the next track's preload queues, often a 48
+  kHz rendition or another rate, 1 to 2 s into a track). A re-open after our signal comes on a
+  dispatch thread and gets the newest *started* queue (unstarted ones only if none started). Each
+  engine's last answer is remembered, and only engines whose answer differs from the playing queue's
+  rate are signalled. `AM_AUDIO_RATE=trace` logs the same decisions without changing anything. Measured: 44.1/96 kHz tracks, skips, gapless within a format (one stream), a natural
   44.1 to 96 kHz transition and the rendition switch, all with `Initialize` succeeding, correct
-  speed and no underflows. The AAC player (ITPlayer) opens AudioUnits itself, with no queue, so it
-  gets the newest queue's rate or Wine's.
+  speed and no underflows. The AAC player (ITPlayer, in the agent exe) opens one AudioUnit at
+  start-up, with no queue, and keeps it for the whole run: its mixer and converters run at the
+  output unit's rate, and a crossfade mixes two tracks into that one stream. ampkg recognises its
+  engine (`AudioComponentInstanceNew` called from the exe) and answers 44.1 kHz (Apple Music's AAC
+  rate), so AAC is not resampled and does not follow the last lossless rate; that engine is never
+  signalled, so a crossfade is never interrupted. Its stream is re-opened only when the player stops
+  (pause, a switch to the lossless player).
 - **Diagnostics.** `libampulse.so` also chains winepulse's stream callbacks and counts in
   `pa_stream_write` (one pass over the buffer for its peak, no allocation or I/O), and logs from the
   mainloop's poll function: connect, cork and uncork, underflows, write gaps, silence or no writes
