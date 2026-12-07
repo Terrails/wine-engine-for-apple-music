@@ -57,8 +57,9 @@ Installing is covered in [install.md](install.md), settings and environment vari
   MRT Core).
 - **`libampulse.so`** is a Linux library (`wrapper/pulse/ampulse.c`), not a Windows DLL.
   `bin/amd` preloads it into the Wine session to give the agent's audio stream the name of the
-  track, keep its mute across tracks, and log stream diagnostics (cork, underflows, write gaps,
-  silence; see "Audio").
+  track, keep its mute across tracks, refuse record streams, set the output sample rate when
+  `AM_AUDIO_RATE` is set, and log stream diagnostics (cork, underflows, write gaps, silence; see
+  "Audio").
 
 The service is single-instance per prefix (`bin/amd` holds `$AM_PREFIX/amd.lock` while it runs)
 and is meant to be the only player: several UIs may
@@ -312,6 +313,15 @@ server; nothing in this project touches the decoded audio.
   restore) skipped the mute it keeps for "Apple Music": a stream muted in a mixer or a taskbar
   was unmuted on the next track. `libampulse.so` drops that flag in `pa_stream_connect_playback`.
   It is part of the same preload, so `AM_AUDIO_TRACK_NAME=0` turns it off too.
+- **Sample rate.** The agent opens each track's audio client in shared mode at the device's mix
+  format (`GetMixFormat`, then `Initialize` with that format; it never asks for the track's rate)
+  and resamples in the app; the app has no exclusive-mode or output-rate setting. winepulse takes the mix format from a
+  "format test stream" connected with `PA_STREAM_FIX_RATE`, once per process for each sink, so it
+  is the rate the sink ran at when the agent first enumerated audio devices: usually 48 kHz, and
+  192 kHz in runs that started while the sink was at 192 kHz. Hi-res tracks then reached PipeWire
+  resampled to 48 kHz. With `AM_AUDIO_RATE` set, `libampulse.so` creates that probe at the given
+  rate and drops `PA_STREAM_FIX_RATE`, so every device's mix format, and the agent's output, is
+  that rate. Because the probe runs once per process, the rate cannot follow each track.
 - **Diagnostics.** `libampulse.so` also chains winepulse's stream callbacks and counts in
   `pa_stream_write` (one pass over the buffer for its peak, no allocation or I/O), and logs from the
   mainloop's poll function: connect, cork and uncork, underflows, write gaps, silence or no writes
@@ -367,7 +377,7 @@ separate app preferences, while the ApplicationData settings (registry) are shar
 | `medianame.c` | now-playing name for the mixer |
 | `async.c`, `winrt.c`, `iat.c`, `log.c` | async objects, WinRT helpers, import patching, logging |
 | `common.h` | `VT`/`CALL0`/`CALL1` vtable calls, shared declarations |
-| `../pulse/ampulse.c` | `libampulse.so` (Linux, LD_PRELOAD): stream name from the media-name file, keeps a stream's saved mute, logs stream diagnostics (cork, underflows, write gaps, silence) |
+| `../pulse/ampulse.c` | `libampulse.so` (Linux, LD_PRELOAD): stream name from the media-name file, keeps a stream's saved mute, sets the rate of winepulse's mix format probe (`AM_AUDIO_RATE`), logs stream diagnostics (cork, underflows, write gaps, silence) |
 
 `dev/lab/lab.c` builds `lab.exe` from the same sources minus `main.c`, for experiments
 ([development.md](development.md)). Wrapper log lines start with `wrapper: `.

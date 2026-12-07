@@ -56,7 +56,7 @@ Why these exact pieces:
   fails with `winegcc: Could not find gcc`.
 - Audio goes through Wine's `winepulse` driver. `bin/amd` preloads a small Linux library
   (`wrapper/build/libampulse.so`) into the Wine session that hooks libpulse to give the stream a
-  readable name and keep its mute across tracks; with another Wine audio driver that part does nothing and playback is untested.
+  readable name, keep its mute across tracks and, with `AM_AUDIO_RATE`, set the output sample rate; with another Wine audio driver that part does nothing and playback is untested.
 - The app's TLS goes through Wine's `secur32`/schannel, which uses GnuTLS. Without GnuTLS support
   in your Wine build, nothing can connect.
 - `widl` compiles the proxy/stub DLL in `shim/ps/` and needs Wine's IDL files

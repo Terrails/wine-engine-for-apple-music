@@ -64,6 +64,13 @@ With `lossless`/`hires` some tracks start as `other` and switch to lossless ~3 s
 app's own player). `format` is `unknown` until the first sound (with AAC for ~3 s); `bitDepth` is often
 empty. Playback is not affected.
 
+### Output sample rate is fixed per run
+
+The agent resamples every track to the device's mix format: by default the rate the sink had when the
+agent started (usually 48 kHz), so hi-res is not heard above it. `AM_AUDIO_RATE` sets that rate
+([configuration.md](docs/configuration.md)), but it stays fixed for the run: it never follows the
+track's rate, lower-rate tracks are upsampled, and changing it needs a service restart.
+
 ## Engine
 
 ### Intermittent sign-in error -7005

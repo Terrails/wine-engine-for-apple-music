@@ -17,6 +17,7 @@
  * Without AM_MEDIA_NAME_FILE the names are passed through untouched.
  * pa_stream_connect_playback drops winepulse's PA_STREAM_START_UNMUTED, so a muted stream stays
  * muted on the next track (see the function).
+ * AM_AUDIO_RATE sets the mix format's sample rate winepulse probes (see mix_rate).
  *
  * Diagnostics (AM_AUDIO_DIAG: 0 off, 1 events and summaries (default), 2 also each stream's peak
  * level once a second). Lines go to stderr (amd.log) as "HH:MM:SS.mmm ampulse: stream N ...",
@@ -460,6 +461,42 @@ EXPORT void pa_stream_set_suspended_callback(pa_stream *s, pa_stream_notify_cb_t
     set_chained(s, cb, ud, orig, offsetof(struct tracked, suspended), on_suspended);
 }
 
+/* AM_AUDIO_RATE (opt-in): the sample rate winepulse reports as every device's mix format.
+ * winepulse probes each sink once per process with a "format test stream" connected with
+ * PA_STREAM_FIX_RATE, so the mix format is whatever rate the sink ran at then (usually 48 kHz).
+ * The agent opens each track's audio client in shared mode at exactly that format and resamples
+ * in the app, so hi-res tracks reached PipeWire at 48 kHz. With AM_AUDIO_RATE the probe asks for
+ * that rate without FIX_RATE and the agent outputs at it; PipeWire switches the sink to it when
+ * the sink supports it and nothing else holds the graph, else resamples. Unset, 0 or out of range
+ * (8000..768000, logged): Wine's own probe. Record probes are created at that rate too but keep
+ * FIX_RATE, so they report the source's own rate. The probe list is used under winepulse's lock. */
+static pa_stream *probes[16];
+static int nprobes;
+static unsigned mix_rate(void)
+{
+    static int done;
+    static unsigned rate;
+    if (!done)
+    {
+        const char *e = getenv("AM_AUDIO_RATE");
+        char *end = NULL;
+        unsigned long r = e && *e ? strtoul(e, &end, 10) : 0;
+        rate = end && !*end && r >= 8000 && r <= 768000 ? (unsigned)r : 0;
+        done = 1;
+        if (rate) say("mix format rate %u Hz (AM_AUDIO_RATE)", rate);
+        else if (e && *e && strcmp(e, "0")) say("AM_AUDIO_RATE=%s ignored (8000 to 768000 Hz)", e);
+    }
+    return rate;
+}
+
+/* a probe from pa_stream_new, taken off the list when it connects (playback or record) */
+static int take_probe(pa_stream *s)
+{
+    for (int i = 0; i < nprobes; i++)
+        if (probes[i] == s) { probes[i] = probes[--nprobes]; return 1; }
+    return 0;
+}
+
 /* The app never records, but Wine's winepulse probes every capture device (a record stream each)
  * when a process first creates an MMDeviceEnumerator; in amd.exe that is the UI thread, at the
  * first playback. A source PipeWire left in its error state (a capture device whose start failed)
@@ -471,6 +508,7 @@ EXPORT int pa_stream_connect_record(pa_stream *s, const char *dev, const pa_buff
     static int (*orig)(pa_stream *, const char *, const pa_buffer_attr *, pa_stream_flags_t);
     static int allow = -1;
     if (allow < 0) { const char *e = getenv("AM_AUDIO_CAPTURE"); allow = e && *e == '1'; }
+    take_probe(s);
     if (allow)
     {
         if (!orig && !(orig = real("pa_stream_connect_record"))) abort();
@@ -490,6 +528,7 @@ EXPORT int pa_stream_connect_playback(pa_stream *s, const char *dev, const pa_bu
     static int (*orig)(pa_stream *, const char *, const pa_buffer_attr *, pa_stream_flags_t,
                        const pa_cvolume *, pa_stream *);
     if (!orig && !(orig = real("pa_stream_connect_playback"))) abort();
+    if (take_probe(s)) flags &= ~PA_STREAM_FIX_RATE;   /* winepulse's mix format probe (see mix_rate) */
     if (diag())
     {
         static const char *(*fmt_name)(pa_sample_format_t);
@@ -559,12 +598,28 @@ EXPORT pa_stream *pa_stream_new(pa_context *c, const char *name, const pa_sample
     static pa_stream *(*orig)(pa_context *, const char *, const pa_sample_spec *, const pa_channel_map *);
     static pa_stream *(*ref)(pa_stream *);
     pa_stream *s;
+    pa_sample_spec probe_ss;
+    int probe = 0;
     if (!orig && !(orig = real("pa_stream_new"))) abort();
-    if (!tracking()) return orig(c, name, ss, map);
+    if (ss && name && !strcmp(name, "format test stream") && mix_rate() &&
+        nprobes < (int)(sizeof(probes) / sizeof(*probes)))
+    {
+        probe_ss = *ss;
+        probe_ss.rate = mix_rate();
+        ss = &probe_ss;
+        probe = 1;
+    }
+    if (!tracking())
+    {
+        s = orig(c, name, ss, map);
+        if (s && probe) probes[nprobes++] = s;
+        return s;
+    }
 
     pthread_mutex_lock(&lock);
     if (name_file()) read_name();
     s = orig(c, want[0] ? want : name, ss, map);
+    if (s && probe) probes[nprobes++] = s;
     if (nstreams == cap)
     {
         struct tracked **n = realloc(streams, (cap * 2 + 4) * sizeof(*streams));

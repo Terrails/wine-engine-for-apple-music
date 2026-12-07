@@ -34,7 +34,7 @@ addition:
 
 | Command | Builds | Needs |
 |---|---|---|
-| `make -C wrapper` | `wrapper/build/amd.exe` (the service) and `wrapper/build/libampulse.so` (Linux, the stream name and mute) | winegcc, a C compiler, libpulse headers |
+| `make -C wrapper` | `wrapper/build/amd.exe` (the service) and `wrapper/build/libampulse.so` (Linux, the stream name, mute and output rate) | winegcc, a C compiler, libpulse headers |
 | `make -C wrapper lab` | `wrapper/build/lab.exe` from `dev/lab/lab.c` plus `wrapper/src` without `main.c` | as above; optionally the app's metadata (below) |
 | `shim/build.sh` | `shim/amshim.dll` (generated + hand-written) | winegcc, Python with dnfile, the Windows metadata |
 | `shim/ampkg/build.sh` | `shim/ampkg/ampkg.dll` | winegcc |
@@ -95,7 +95,7 @@ repository; it is produced on your machine.
 | `bin/` | `amd` (run the service), `amctl` (API client), `amd-signin`, `amd-env.sh` (sourced by all scripts: defaults, prefix, Wine session). The scripts resolve their own location, so `bin/` can be linked into `~/.local/bin` |
 | `setup-prefix.sh` | creates and completes a prefix ([install.md](install.md)) |
 | `wrapper/src/` | the service `amd.exe` (file table in [architecture.md](architecture.md)) |
-| `wrapper/pulse/ampulse.c` | `libampulse.so`: the stream name, the mute across tracks, and stream diagnostics (cork, underflows, write gaps, silence; `AM_AUDIO_DIAG`) |
+| `wrapper/pulse/ampulse.c` | `libampulse.so`: the stream name, the mute across tracks, the output rate (`AM_AUDIO_RATE`), and stream diagnostics (cork, underflows, write gaps, silence; `AM_AUDIO_DIAG`) |
 | `wrapper/Makefile` | builds into `wrapper/build/` |
 | `shim/` | `amshim.dll`: runtime `amshim_rt.c`, `amshim_async.c`, area helpers `amshim_<area>.{c,h}`, overrides `ov_*.c`, `classes.txt`, `amshim.spec`, `build.sh`, `install.sh` |
 | `shim/ampkg/` | `ampkg.dll`, one file per topic (overview in `ampkg.h`) |

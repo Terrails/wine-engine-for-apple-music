@@ -244,7 +244,8 @@ agent's audio streams does, as `HH:MM:SS.mmm ampulse: stream <n> ...` lines in `
 
 | Line | Meaning |
 |---|---|
-| `connected: <format> <rate> Hz <n> ch` | a new stream (one per track whose format differs) |
+| `connected: <format> <rate> Hz <n> ch` | a new stream (one per track whose format differs). The short-lived streams when the agent first uses audio, one per sink, are Wine's mix format probes |
+| `mix format rate <n> Hz (AM_AUDIO_RATE)`, `AM_AUDIO_RATE=<v> ignored ...` | the output rate was set, or the value was rejected ([configuration.md](configuration.md)) |
 | `corked`, `uncorked` | paused / playing, with the wall time of the change. `corked (silent for the last N s)` when it was silent before |
 | `underflow #k (N s after uncork)` | the server ran out of audio for this stream (winepulse's own handling goes on) |
 | `write gap N ms`, `N write gaps, longest N ms` | two writes of a playing stream further apart than `AM_AUDIO_DIAG_GAP_MS` (default 60; winepulse writes about every 10 ms), at most one line a second |
@@ -254,6 +255,16 @@ agent's audio streams does, as `HH:MM:SS.mmm ampulse: stream <n> ...` lines in `
 | `peak <v>` | `AM_AUDIO_DIAG=2` only: the stream's peak level once a second |
 | `ended: ...` | the stream's totals when it closes |
 | `last N min, N streams (N new): ...` | every 10 minutes (while a stream exists): writes, seconds uncorked, underflows, write gaps and the longest, seconds of silence, peak |
+
+## Hi-res reaches the DAC at 48 kHz
+
+`status` shows the decoded rate (`sampleRate`, e.g. `"96"`), not the output rate. The agent resamples
+to the mix format, which Wine fixes per run at the rate the sink had when the agent started (usually
+48 kHz). Check the output with `pactl list sink-inputs` (`Sample Specification` of "Apple Music")
+and the sink's rate with `pactl list sinks short`. To output above 48 kHz, set `AM_AUDIO_RATE`
+(e.g. `192000`) and restart the service; `amd.log` then shows `ampulse: mix format rate 192000 Hz`.
+If the sink stays at 48 kHz, another stream holds the PipeWire graph or the rate is not in
+PipeWire's `clock.allowed-rates` (`pw-metadata -n settings`).
 
 ## The mixer shows the wrong name
 

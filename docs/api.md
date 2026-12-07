@@ -257,7 +257,7 @@ Details:
 | `genre` | string | primary genre |
 | `releaseDate` | string | ISO 8601, may be `""` |
 | `format` | string | what is **decoded now**: `other` (= AAC), `lossless`, `hires`, `atmos`, `spatial`, `surround`; `unknown` while the app reports no sample rate yet (the first seconds of a track, while it loads) |
-| `sampleRate` | string | in kHz as the app reports it, e.g. `"44.1"`; `""` while `format` is `unknown` |
+| `sampleRate` | string | in kHz as the app reports it, e.g. `"44.1"`; `""` while `format` is `unknown`. The rate of the source being decoded: the output reaches PulseAudio/PipeWire at the mix format's rate, usually 48 kHz (`AM_AUDIO_RATE` in [configuration.md](configuration.md)) |
 | `bitDepth` | string | e.g. `"24"` for hi-res; often `""` for 16-bit and 48 kHz lossless; `""` while `format` is `unknown` |
 | `positionMs`, `durationMs` | integer | position and duration in milliseconds. The engine updates the position about once a second |
 | `queueItemId` | string | the item's ID in the engine's queue (`PlayQueueItemID`, decimal), `""` if it has none. It changes when the same song is queued again |

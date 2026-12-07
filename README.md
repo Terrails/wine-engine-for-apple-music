@@ -40,7 +40,10 @@ Working:
 - Cloud Music Library: enrolment and sync of the account's library in the engine.
 - Catalogue playback through the app's own engine, with its software DRM path: **AAC 256 kbps**
   and **lossless (ALAC)**. The quality setting (`aac`, `lossless`, `hires`) is kept by the engine
-  across restarts. Hi-Res Lossless plays as well (seen in Sidra; not measured above 48 kHz).
+  across restarts. Hi-Res Lossless is decoded at its own rate (e.g. 96 kHz), but the app
+  resamples its output to the device's mix format, which Wine fixes at the sink's rate when the agent
+  starts (usually 48 kHz). Opt in with `AM_AUDIO_RATE=192000` to output at 192 kHz (measured: a
+  96 kHz track reached the USB DAC at 192 kHz, no underflows; [configuration.md](docs/configuration.md)).
 - Playing a song in its album (next/previous follow the album), playing a whole album, pause,
   resume, stop, next, previous, seek, volume.
 - Gapless transitions inside the engine's queue (between tracks of the same audio format),
