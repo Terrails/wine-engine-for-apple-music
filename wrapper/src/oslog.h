@@ -8,3 +8,5 @@
 void oslog_hook_all(void);
 /* set when the app reports that AMPLibraryAgent is gone (it never relaunches it) */
 extern volatile LONG oslog_agent_lost;
+/* the agent's "HandleAlternateTracksUpdateDict - audible" lines seen so far (the service's own oslog hook, always on) */
+extern volatile LONG oslog_alt_tracks;

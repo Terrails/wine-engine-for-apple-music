@@ -74,12 +74,15 @@ main process) and never hand the token to the page.
 | `POST /shuffle` | `mode=off\|tracks\|albums` | `{"ok":true,"hresult":"00000000","shuffle":"tracks"}` |
 | `POST /repeat` | `mode=off\|all\|one` | `{"ok":true,"hresult":"00000000","repeat":"one"}` |
 | `POST /autoplay` | `on=0\|1` | `{"ok":true,"hresult":"00000000","autoplay":false}` |
+| `POST /debug/reset` | `how`, see below | test only, see below |
 | `POST /quit` | none | `{"ok":true}`, then the service exits |
 
 Clients that must also work with an older service feature-detect: such a service answers the newer
 endpoints with `404 {"error":"unknown endpoint"}` and lacks their status fields (`upNext` for
 `/enqueue`/`/dequeue`/`/crossfade`/`/autoplay`; `duringEnqueue` for commands during an `/enqueue`;
-`shuffle` for `/queue`/`/move`/`/shuffle`/`/repeat`; `rev` for `/lyrics` and the long poll).
+`shuffle` for `/queue`/`/move`/`/shuffle`/`/repeat`; `rev` for `/lyrics` and the long poll; `suspends` for
+`lastSuspend` and `/debug/reset`; `recoveries` for the recovery after a suspend (`/resume` may answer
+`recovered:true`) and `reinsert` without `album=`).
 
 Details:
 
@@ -145,6 +148,36 @@ Details:
   holds every other request meanwhile; refused while the agent is hung.
 - **`/autoplay`**: similar songs after the queue ends. Off: the `autoplay` section empties. Kept across
   restarts. Before anything has played the answer is 202 `pending:true`; it applies once something plays.
+- **After a host suspend** (`/resume`): resuming an item that was paused when a suspend was noticed
+  (`suspends`) plays ~1 s and then loops in silence (the agent reloads it every ~1.8 s; [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)).
+  So the first `/resume` of that still-current item does not call Play but a recovery: the song is queued again
+  as Play Next, skipped to, and sought back to where it was; it plays, with a **new `queueItemId`** (same
+  `songId`, a gap of ~2 s, the queue after it kept). The answer is `{"ok":true,"hresult":"00000000","recovered":true}`
+  after 3-6 s (up to ~30 s on a bad network; requests, `/status` too, wait meanwhile). If the recovery fails and the
+  player ended on another item, the answer is 500 `{"ok":false,"recovered":false,"queueItemId":"..."}`: re-sync on the
+  status. If it did not run or failed with the old item still current, `/resume` is the plain one; so it is during a
+  running `/enqueue` (the mark stays). Once per item, the same recovery runs for an item the loop detector flags
+  (a long pause without a suspend, or a playing item after a suspend), without a request, from the position that was heard;
+  not within 10 s of the item's end. A copy of the song that did not become current is taken out of the queue again. It needs the song's album: the service remembers `song` + `album` (and `storefront`) of the last 64
+  songs from `/play`, `/enqueue`, `next=`/`nextAlbum=`; with an unknown album, or a non-catalogue song, or
+  `AM_SUSPEND_RECOVERY=0`, `/resume` is the plain one. Log lines: `recovery:` in [troubleshooting.md](troubleshooting.md).
+- **`/debug/reset`**: a test aid that may change or go, not used by Sidra: ways to bring the player out of
+  the silent loop seen after a host suspend ([KNOWN_ISSUES.md](../KNOWN_ISSUES.md)), lightest first;
+  all keep the queue. In the tests only `reinsert` brought the player out of the loop; `replay` stops the player,
+  which Sidra takes for the end of the song. `how=` `pauseplay`, `wake` (posts WM_POWERBROADCAST resume to the agent's hidden
+  window), `alttracks`, `sleepwake` (the app's own suspend then resume messages, around a pause and play
+  if playing), `replay` (the same queue item again, then a seek back; it stops the player), `stopplay`, `reinsert` (the
+  recovery the service runs by itself, see "After a host suspend" under `/resume`: the song again as Play Next,
+  then skip to it; `album=<id>` and `storefront` are optional when the song came with a `/play`, `/enqueue` or
+  `next=` request earlier, else 409), `sleep` (only the suspend
+  message, for before a host suspend; `wake` must follow after it). Answer: `steps` (each with
+  `hresult`, or `result` for a posted message), `before` and `after` (`queueItemId`, `positionMs`,
+  `state`) and `ms`; 409 with nothing playing (or, for `reinsert`, no catalogue `songId`), 400 for a bad
+  `how` or a non-numeric `album`, 500 when the agent window is not found (`wake`,
+  `sleepwake`, `sleep`). `ok:true` means the steps ran; for `reinsert` read them (`not run`, `no new item`, `SkipNext landed on another item`). `replay`, `stopplay` and `reinsert` seek back only when the same song is current again.
+  The log line `debug reset <how>` follows 9 s later with `no reloads` or `still reloading` (4 or more
+  of the service's `HandleAlternateTracksUpdateDict` lines in 6 s; always counted, no `AM_AGENT_OSLOG`
+  needed; `not playing, no verdict` when paused). Never run by the service itself.
 - **`/quit`**: answers, stops playback (~1.5 s), exits; a running `/enqueue` stops waiting and answers
   503. `bin/amd` then ends the prefix's Wine session.
 
@@ -222,6 +255,9 @@ Details:
   ],
   "agentHung": false,
   "agentPhase": null,
+  "suspends": 0,
+  "lastSuspend": null,
+  "recoveries": 0,
   "duringEnqueue": false,
   "rev": 482113
 }
@@ -244,6 +280,9 @@ Details:
 | `upNext` | array | the next items after the current one in play order, at most 5: `songId` (catalogue ID, `""` for an item the engine is still resolving), `queueItemId`, `section` (`next-added`: Play Next and Add to Queue items, `next`: the rest of the album, `autoplay`). `[]` when nothing is playing or nothing follows |
 | `agentHung` | boolean | an agent call has not returned within 5 s (playback and library calls are stuck) |
 | `agentPhase` | string or `null` | while hung: the call that is stuck, e.g. `MediaAppExecAgentCommandAsync(5045)`; `null` otherwise |
+| `suspends` | integer | host suspends the service noticed (no message-loop pass for 90 s; usually a host suspend, a modal prompt or a forward clock step also counts) since it started |
+| `lastSuspend` | string or `null` | ISO 8601 UTC time of the resume after the last one, `null` if none. `suspends` and `lastSuspend` change only when one is noticed |
+| `recoveries` | integer | recoveries after a host suspend or a silent loop done since the service started (also a `/debug/reset?how=reinsert`), see "After a host suspend" under `/resume` |
 | `rev` | integer | changes whenever another field (except `duringEnqueue`) changes; starts at a time-based value; used by the long poll |
 | `duringEnqueue` | boolean | the status was answered while an `/enqueue` runs |
 

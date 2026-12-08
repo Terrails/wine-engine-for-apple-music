@@ -50,6 +50,8 @@ typedef void (*server_handler)(struct sreq *r);
 int server_start(int port, server_handler handler, WCHAR *token_path, size_t token_path_len);
 /* run queued requests; called from the message loop on the main thread */
 void server_process(void);
+/* while held, server_process() takes no request (api_idle() runs a recovery of its own, which pumps) */
+void server_hold(int on);
 /* 1 while a POST /enqueue handler runs (main thread; also true in the requests answered inside it) */
 int server_enqueue_running(void);
 /* the status revision long polls wait on (set by api.c whenever the status changed) and how many of them wait now */

@@ -58,3 +58,9 @@ extern void *g_sp;        /* IServiceProvider */
 extern void *g_main_vm;   /* IMainPageViewModel (NULL until loaded) */
 /* run the message loop for `ms`, also serving queued UI and API requests */
 void pump(DWORD ms);
+/* No pump() iteration for this long is a host suspend (pump() runs even inside the request handlers'
+ * waits, so the longest stretch without it is one synchronous COM call, watchdog 5 s). The gap, in ms,
+ * of the last such stretch not yet taken by api_idle() (which zeroes it), and the UTC time it ended. */
+#define SUSPEND_GAP_MS 90000
+extern volatile INT64 pump_gap_ms;
+extern FILETIME pump_gap_at;

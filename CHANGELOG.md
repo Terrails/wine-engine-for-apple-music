@@ -40,6 +40,12 @@ First public release. Supports Apple Music for Windows 1.1792.39942.0 (x64).
   keeps 5 runs of logs with wall-time stamps, a heartbeat and suspend detection, and ends the
   prefix's Wine session after `/quit`.
 - `bin/amctl`, a command-line client for every endpoint (`AM_WAIT` retries during a restart).
+- Diagnostics for silence after a long pause or suspend: `/status` `suspends`/`lastSuspend`, a reload
+  detector in the log, `POST /debug/reset` (test aid).
+- Automatic recovery from the silent loop after a host suspend: the first `/resume` of an item a suspend left
+  (or once when the loop detector fires, for a playing item) queues the song
+  again, skips to it and seeks back (new `queueItemId`, ~2 s gap). The service remembers the album of the
+  last 64 songs it was sent. `/status` `recoveries`, `AM_SUSPEND_RECOVERY=0` turns it off.
 
 ### Compatibility shims
 

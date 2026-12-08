@@ -14,6 +14,38 @@
 
 int api_quit_requested;
 
+/* host suspends seen by api_idle(): how many, and the UTC time of the last resume */
+static int suspend_count; static FILETIME suspend_at;
+/* recoveries done (recover_current), the paused item a suspend left that has not been recovered yet (0: none; the
+ * first /resume recovers it), the item the loop detector already tried and the one a recovery made (neither is
+ * tried again). An item that was playing at the suspend is left to the loop detector. */
+static int recovery_count; static UINT64 stale_item, loop_tried, recovered_item;
+
+/* songId -> album and storefront, from the requests that carry them (Sidra sends the album with every song):
+ * the last SONG_MEMORY songs, the newest last. A recovery needs the album to queue the song again. */
+#define SONG_MEMORY 64
+static struct song_mem { char song[24], album[24], cc[8]; } songs[SONG_MEMORY]; static int songs_n;
+
+static void song_remember(const char *song, const char *album, const char *cc)
+{
+    int i;
+    if (!song[0] || !album[0] || strlen(song) >= sizeof(songs[0].song) || strlen(album) >= sizeof(songs[0].album)) return;
+    for (i = 0; i < songs_n && strcmp(songs[i].song, song); i++) ;
+    if (i == songs_n && songs_n == SONG_MEMORY) i = 0;            /* full: the oldest goes */
+    else if (i == songs_n) songs_n++;
+    memmove(songs + i, songs + i + 1, (songs_n - 1 - i) * sizeof(songs[0]));
+    lstrcpynA(songs[songs_n - 1].song, song, sizeof(songs[0].song));
+    lstrcpynA(songs[songs_n - 1].album, album, sizeof(songs[0].album));
+    lstrcpynA(songs[songs_n - 1].cc, cc, sizeof(songs[0].cc));
+}
+
+static int song_recall(const char *song, char *album, char *cc)
+{
+    for (int i = songs_n - 1; i >= 0; i--)
+        if (!strcmp(songs[i].song, song)) { strcpy(album, songs[i].album); strcpy(cc, songs[i].cc); return 1; }
+    return 0;
+}
+
 static void reply(struct sreq *r, int status, const char *json)
 {
     r->status = status;
@@ -50,7 +82,7 @@ static int agent_hung(HSTRING *phase)
     return hung;
 }
 
-/* The status JSON up to and including agentPhase, without the closing brace: what rev is made of. */
+/* The status JSON up to and including agentPhase (and suspends, lastSuspend, recoveries after it), without the closing brace: what rev is made of. */
 static void status_build(struct json *j)
 {
     struct player_status st;
@@ -99,6 +131,14 @@ static void status_build(struct json *j)
         if (phase) json_str(j, ws(phase)); else json_raw(j, "null");
         if (phase) WindowsDeleteString(phase);
     }
+    json_raw(j, ",\"suspends\":%d,\"lastSuspend\":", suspend_count);
+    if (suspend_count)
+    {
+        SYSTEMTIME t; FileTimeToSystemTime(&suspend_at, &t);
+        json_raw(j, "\"%04d-%02d-%02dT%02d:%02d:%02dZ\"", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    }
+    else json_raw(j, "null");
+    json_raw(j, ",\"recoveries\":%d", recovery_count);
     player_status_free(&st);
 }
 
@@ -306,6 +346,28 @@ static void wait_started(void *player, UINT64 before, int kick_now, struct start
     o->ms = GetTickCount() - t0;
 }
 
+static void loop_rearm(ULONGLONG tick);
+struct rsteps { char json[640], log[400]; int n; };   /* the steps of a recovery or a /debug/reset: JSON and log text */
+static int recover_current(const char *why, int automatic, const char *album_hint, const char *cc_hint, INT64 pos_cap, struct rsteps *s);
+
+/* SetPositionAsync (slot 22), not awaited: *act is the async operation. A seek while a track that was just
+ * started is still at 0 ms is answered and lost (seen with a /play and a /seek 16 ms after it): wait for it
+ * to start, 1.5 s at most */
+static HRESULT player_seek(void *player, INT64 ms, void **act)
+{
+    struct player_status st; DWORD t1 = GetTickCount(); int waited = 0;
+    for (;;)
+    {
+        int starting;
+        player_status(&st); starting = st.has_item && st.playing && st.position_ms <= 0; player_status_free(&st);
+        if (!starting || GetTickCount() - t1 >= START_MOVE_MS) break;
+        waited = 1; pump(20);
+    }
+    if (waited) LOG("API seek: waited %lu ms for the track to start", GetTickCount() - t1);
+    loop_rearm(GetTickCount64());   /* a seek reloads the stream: 1-2 alternate-track updates, not the loop */
+    return ((HRESULT (WINAPI *)(void *, INT64, boolean, void **))VT(player)[22])(player, ms * 10000, FALSE, act);   /* TimeSpan: 100 ns units */
+}
+
 static UINT64 current_item(int *paused)
 {
     struct player_status st; UINT64 id;
@@ -400,6 +462,7 @@ static void api_next(struct sreq *r, void *player)
     if ((with_next = next_params(r, next, next_album)) < 0)
     { reply(r, 400, "{\"ok\":false,\"error\":\"next=<id> needs nextAlbum=<id>, numeric\"}"); return; }
     storefront_param(r, cc);
+    if (with_next) song_remember(next, next_album, cc);
     before = current_item(&was_paused);
     t0 = GetTickCount();
     hr = CALL1(player, 17, &act);                                       /* SkipNext */
@@ -608,6 +671,8 @@ static void api_play(struct sreq *r)
     if (with_next < 0 || (with_next && !song[0]))
     { reply(r, 400, "{\"ok\":false,\"error\":\"next=<id> needs nextAlbum=<id> and a song, numeric\"}"); return; }
 
+    if (song[0]) song_remember(song, album, cc);
+    if (with_next) song_remember(next, next_album, cc);
     t_start = GetTickCount();
     before = current_item(NULL);
     req.cc = cc; req.album = album; req.song = song; req.single = !strcmp(queue, "single");
@@ -683,27 +748,63 @@ static const char *state_name(const struct player_status *st)
     return st->playing ? "playing" : st->paused ? "paused" : "stopped";
 }
 
-/* Between requests (main loop, every 100 ms): api_watch() each time, the rest once a second at most: a line when the wall clock jumps against the tick count
- * (a host suspend, if Wine's tick count stops in it), and once a second at most from one status read:
+/* Silent-loop detector: after an item change, a resume or a debug reset, 3 s on, count the agent's
+ * alternate-track updates in windows of 6 s. A healthy start bursts ~4 in its first second; the loop after a
+ * suspend (the agent reloads the item every ~1.8 s, two updates each time) makes 6-7 in every window.
+ * It starts the recovery once per item (recover_current) from where the silence began: in the first window
+ * pos0, the position at the (re)start (about a second of audio is heard after it), in a later one posw, the
+ * position when that window began. */
+#define LOOP_SKIP_MS 3000
+#define LOOP_WINDOW_MS 6000
+#define LOOP_MIN_UPDATES 4   /* the loop makes 6-7 per window; a seek or a start up to 3 */
+static struct { ULONGLONG from, t; LONG base; int logged, first; INT64 pos0, posw; } loopw;
+static void loop_rearm(ULONGLONG tick) { loopw.from = tick + LOOP_SKIP_MS; loopw.base = -1; loopw.logged = 0; }
+
+/* the verdict of POST /debug/reset, 9 s after it (the same window, 3 s after the reset) */
+static struct { char how[16]; ULONGLONG t0; LONG base; int active; } reset_mark;
+
+/* Between requests (main loop, every 100 ms): api_watch() each time, a line when no pass came for
+ * SUSPEND_GAP_MS (a host suspend, see below), and once a second at most from one status read:
  * a line per playing/paused/stopped or item change, a heartbeat every 10 minutes, a pending /autoplay
  * once something plays (at most every 2 s), the saved volume set again on each new item that
- * plays at another one (PlayerState can start a run at a stale value), and the last of a burst of
- * quick /volume commands. Nothing here waits for an async call, so no request runs inside it. */
+ * plays at another one (PlayerState can start a run at a stale value), the last of a burst of
+ * quick /volume commands, the silent-loop detector and the verdict of a /debug/reset. Nothing here waits
+ * for an async call, so no request runs inside it, except the recovery (recover_current) at its end, which
+ * runs with the server held. */
 #define HEARTBEAT_MS (10 * 60 * 1000)
+/* A host suspend is seen by pump() (common.h): it runs in every wait of the request handlers too, so
+ * queued requests that follow each other (server_process() runs them back to back) do not look like one.
+ * Not only a suspend: a modal prompt on the main thread or a forward step of the wall clock counts. */
 void api_idle(void)
 {
-    static ULONGLONG last_tick, last_status, last_beat, last_autoplay; static INT64 last_wall;
-    static UINT64 last_item, volume_item; static int volume_tries; static const char *last_state;
+    static ULONGLONG last_tick, last_status, last_beat, last_autoplay, paused_since; static INT64 last_wall; static int paused_susp;
+    static UINT64 last_item, volume_item; static int volume_tries, last_playing; static const char *last_state;
     struct player_status st; HRESULT hr; FILETIME ft; ULONGLONG tick = GetTickCount64(); INT64 wall; UINT64 item;
+    const char *recover = NULL; INT64 recover_cap = -1;
 
     api_watch();
     GetSystemTimeAsFileTime(&ft);
     wall = (INT64)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000);
+    if (pump_gap_ms)
+    {
+        INT64 gap = pump_gap_ms; FILETIME at = pump_gap_at;
+        pump_gap_ms = 0;
+        {
+            struct player_status ss;
+            suspend_count++; suspend_at = at;
+            player_status(&ss);
+            LOG("clock: no main-loop pass for %I64d s (a host suspend?), %s, item %I64u at %I64d ms", gap / 1000, state_name(&ss),
+                ss.has_item ? ss.queue_item_id : 0, ss.position_ms);
+            /* a paused item is stale: the first /resume recovers it (resume_recover); a playing one is left to the loop detector */
+            stale_item = ss.has_item && ss.paused ? ss.queue_item_id : 0;
+            player_status_free(&ss);
+            loop_rearm(tick);
+        }
+    }
     if (last_tick)
     {
-        INT64 jump = (wall - last_wall) - (INT64)(tick - last_tick);
-        if (jump > 10000) LOG("clock: the wall clock moved %I64d s more than the tick count (a host suspend?)", jump / 1000);
-        else if (jump < -10000) LOG("clock: the wall clock went back %I64d s against the tick count", -jump / 1000);
+        INT64 dt = (INT64)(tick - last_tick), dw = wall - last_wall;
+        if (dw - dt < -10000) LOG("clock: the wall clock went back %I64d s against the tick count", (dt - dw) / 1000);
     }
     last_tick = tick; last_wall = wall;
     if (volume_log.n && tick - volume_log.tick >= 1000)
@@ -716,10 +817,59 @@ void api_idle(void)
 
     player_status(&st);
     item = st.has_item ? st.queue_item_id : 0;
+    if (stale_item && item != stale_item) stale_item = 0;   /* another item: nothing left to recover */
     if (state_name(&st) != last_state || item != last_item)
     {
-        LOG("state: %s, item %I64u (song %s) at %I64d ms", state_name(&st), item, item ? ws(st.song_id) : "-", st.position_ms);
+        char after[80] = "";
+        if (st.paused && last_state != state_name(&st)) { paused_since = tick; paused_susp = suspend_count; }
+        else if (st.playing && last_state && !strcmp(last_state, "paused") && paused_since)
+            snprintf(after, sizeof(after), ", after %I64u s paused, %d suspend(s) meanwhile", (tick - paused_since) / 1000,
+                     suspend_count - paused_susp);
+        LOG("state: %s, item %I64u (song %s) at %I64d ms%s", state_name(&st), item, item ? ws(st.song_id) : "-", st.position_ms, after);
         last_state = state_name(&st); last_item = item;
+        loop_rearm(tick);
+    }
+    if (st.playing && !last_playing) loop_rearm(tick);
+    last_playing = st.playing;
+    if (!st.playing || !item) loopw.from = 0;
+    else if (loopw.from && tick >= loopw.from)
+    {
+        LONG alt = oslog_alt_tracks;
+        if (loopw.base < 0)
+        {
+            INT64 since = (INT64)(tick - (loopw.from - LOOP_SKIP_MS));   /* the start was this long ago */
+            loopw.base = alt; loopw.t = tick; loopw.pos0 = st.position_ms > since ? st.position_ms - since : 0;
+            loopw.first = 1;
+        }
+        else if (tick - loopw.t >= LOOP_WINDOW_MS)
+        {
+            if (alt - loopw.base >= LOOP_MIN_UPDATES && !loopw.logged)
+            {
+                LOG("play: item %I64u reloads (%ld alternate-track updates in %I64u s, playing at %I64d ms): the silent loop?",
+                    item, (long)(alt - loopw.base), (tick - loopw.t) / 1000, st.position_ms);
+                loopw.logged = 1;
+                if (item != loop_tried && item != recovered_item) { loop_tried = item; recover = "loop"; recover_cap = loopw.first ? loopw.pos0 + 1000 : loopw.posw; }
+                else LOG("recovery: loop, item %I64u: not run, already recovered once", item);
+            }
+            else if (alt - loopw.base < LOOP_MIN_UPDATES && item == stale_item)
+            {   /* it plays after the suspend without the loop (a plain resume, e.g. nested in an /enqueue) */
+                LOG("recovery: suspend, item %I64u plays without reloads: mark cleared", item);
+                stale_item = 0;
+            }
+            loopw.base = alt; loopw.t = tick; loopw.posw = st.position_ms; loopw.first = 0;
+        }
+    }
+    if (reset_mark.active)
+    {
+        LONG alt = oslog_alt_tracks;
+        if (reset_mark.base < 0 && tick - reset_mark.t0 >= LOOP_SKIP_MS) reset_mark.base = alt;
+        else if (reset_mark.base >= 0 && tick - reset_mark.t0 >= LOOP_SKIP_MS + LOOP_WINDOW_MS)
+        {
+            LOG("debug reset %s: %ld alternate-track updates in the 6 s from 3 s after it, item %I64u %s at %I64d ms: %s",
+                reset_mark.how, (long)(alt - reset_mark.base), item, state_name(&st), st.position_ms,
+                !st.playing ? "not playing, no verdict" : alt - reset_mark.base >= LOOP_MIN_UPDATES ? "still reloading" : "no reloads");
+            reset_mark.active = 0;
+        }
     }
     if (!last_beat || tick - last_beat >= HEARTBEAT_MS)
     {
@@ -748,6 +898,11 @@ void api_idle(void)
         else volume_tries = 3;
     }
     player_status_free(&st);
+    if (recover)
+    {   /* last, and with requests held: the recovery pumps for seconds, and a /play run inside it would race it */
+        struct rsteps *s = calloc(1, sizeof(*s));
+        if (s) { server_hold(1); recover_current(recover, 1, NULL, NULL, recover_cap, s); server_hold(0); free(s); }
+    }
 }
 
 /* POST /enqueue?song=<id>&album=<id>[&storefront=<cc>][&at=next|end]: Play Next (default) or Add to Queue */
@@ -770,6 +925,7 @@ static void api_enqueue(struct sreq *r)
     player_status_free(&st);
     if (!playing) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
 
+    song_remember(song, album, cc);
     req.cc = cc; req.album = album; req.song = song; req.single = 0;
     play_enqueue(&req, &res, !strcmp(at, "end"));
     if (api_quit_requested) { reply(r, 503, "{\"error\":\"the service is quitting\"}"); return; }   /* answered meanwhile */
@@ -1008,6 +1164,282 @@ static void api_command(struct sreq *r, HRESULT hr, void *act)
         server_enqueue_running() ? " during an enqueue" : "");
 }
 
+/* POST /debug/reset?how=<name>[&album=<id>][&storefront=<cc>]: a test of ways to bring the player out of
+ * the silent loop after a host suspend (KNOWN_ISSUES.md), lightest first. Never run by the service itself.
+ * It runs the steps on the main thread (waits pump like api_next) and answers with them; the verdict (does
+ * the item still reload?) comes 9 s later as a `debug reset` log line (api_idle). */
+
+static void rstep(struct rsteps *s, const char *name, const char *key, const char *val)
+{
+    size_t j = strlen(s->json), l = strlen(s->log);
+    snprintf(s->json + j, sizeof(s->json) - j, "%s{\"step\":\"%s\",\"%s\":\"%s\"}", s->n ? "," : "", name, key, val);
+    snprintf(s->log + l, sizeof(s->log) - l, "%s%s %s", s->n ? ", " : "", name, val);
+    s->n++;
+}
+
+/* a player command with no arguments (slot), awaited; recorded with its HRESULT, the async error if that is the one failing */
+static void rcall(struct rsteps *s, void *player, const char *name, int slot)
+{
+    void *act = NULL; HRESULT err = S_OK, hr = CALL1(player, slot, &act); INT32 as = 1; char v[32];
+    if (SUCCEEDED(hr) && act) { as = await_async(act, 5, 100, &err); IUnknown_Release((IUnknown *)act); }
+    snprintf(v, sizeof(v), "%08lx", FAILED(hr) ? hr : err);
+    rstep(s, name, "hresult", v);
+    if (as != 1 && SUCCEEDED(hr)) { snprintf(v, sizeof(v), "async %d", as); rstep(s, name, "result", v); }
+}
+
+static void rseek(struct rsteps *s, void *player, INT64 ms)
+{
+    void *act = NULL; HRESULT err = S_OK, hr = player_seek(player, ms, &act); char name[24], v[16];
+    if (SUCCEEDED(hr) && act) { await_async(act, 5, 100, &err); IUnknown_Release((IUnknown *)act); }
+    snprintf(name, sizeof(name), "seek %I64d", ms); snprintf(v, sizeof(v), "%08lx", FAILED(hr) ? hr : err);
+    rstep(s, name, "hresult", v);
+}
+
+/* SetMuteAsync (slot 28), awaited. The service never mutes the player otherwise (mixers and taskbars mute the
+ * stream), so unmuting after a recovery cannot undo a mute of the user's */
+static void rmute(struct rsteps *s, void *player, BOOL on)
+{
+    void *act = NULL; HRESULT err = S_OK, hr = ((HRESULT (WINAPI *)(void *, BOOL, void **))VT(player)[28])(player, on, &act);
+    char v[16];
+    if (SUCCEEDED(hr) && act) { await_async(act, 5, 100, &err); IUnknown_Release((IUnknown *)act); }
+    snprintf(v, sizeof(v), "%08lx", FAILED(hr) ? hr : err);
+    rstep(s, on ? "mute" : "unmute", "hresult", v);
+}
+
+static void rpost(struct rsteps *s, HWND w, WPARAM what)
+{
+    char name[16], v[24]; BOOL ok = PostMessageW(w, WM_POWERBROADCAST, what, 0);
+    snprintf(name, sizeof(name), "post %d", (int)what);
+    if (ok) strcpy(v, "ok"); else snprintf(v, sizeof(v), "error %lu", GetLastError());
+    rstep(s, name, "result", v);
+}
+
+/* the agent's hidden window that handles WM_POWERBROADCAST (RegisterSuspendResumeNotification is a stub
+ * under Wine, so the app never gets it any other way); its process must be the agent, not amd.exe */
+static HWND agent_window(void)
+{
+    HWND w = NULL, first = NULL; int n = 0; DWORD pid = 0;
+    while ((w = FindWindowExW(NULL, w, L"AMPLibraryAgentMessageWindow", NULL))) { if (!n++) first = w; }
+    if (first) GetWindowThreadProcessId(first, &pid);
+    LOG("API debug reset: %d agent window(s)%s, process %lu (amd.exe is %lu)", n, n ? "" : " (none)", pid, GetCurrentProcessId());
+    return first;
+}
+
+/* take the new item `qid` out of the queue again when it is not the current item (a failed recovery must not leave a
+ * second copy of the song behind: the engine would go on into it, or Sidra's next item would lose its place) */
+static void drop_copy(UINT64 qid, const char *line)
+{
+    if (!qid || current_item(NULL) == qid) return;
+    LOG("%s: the new item %I64u was taken out again (%08lx)", line, qid, queue_delete(&qid, 1));
+}
+
+/* The recovery from the silent loop (KNOWN_ISSUES.md): a new queue item for the current song, Play Next right behind it,
+ * SkipNext to it, then back to the old position. Nothing else brought the player out of the loop (docs/architecture.md,
+ * "Recovery after a host suspend"). `why` is for the log (suspend, loop, debug). `automatic`: a trigger, not a /debug/reset:
+ * AM_SUSPEND_RECOVERY=0 only logs what it would do. album_hint/cc_hint: the request's own, else song_recall().
+ * pos_cap >= 0: seek back to at most that (the loop: what was heard); the position is read again right before the skip,
+ * as the item moves on while the song is queued. The new item is started playing when the old one was paused (a resume).
+ * A copy that did not become current is taken out again. Returns 1 done, 0 not run (the line says why; nothing changed),
+ * -1 it failed and the old item is still current, -2 it failed and the player is on another item.
+ * Pumps for 3-6 s, up to ~30 s on a bad network: from a handler, or from api_idle() with the server held. */
+static int recover_current(const char *why, int automatic, const char *album_hint, const char *cc_hint, INT64 pos_cap, struct rsteps *s)
+{
+    struct player_status st; struct started o = { 0 }; struct play_request req; struct play_result res = { 0 };
+    char song[32] = "", album[32] = "", cc[8] = "us", v[32], line[160]; const char *no = NULL; void *player = get_player();
+    UINT64 id, n = 0, before; INT64 pos, dur; int paused, rc = 0; DWORD t0 = GetTickCount(), t1; WCHAR wsong[32];
+
+    player_status(&st);
+    id = st.has_item ? st.queue_item_id : 0; pos = st.position_ms; dur = st.duration_ms; paused = st.paused;
+    lstrcpynA(song, st.has_item ? ws(st.song_id) : "", sizeof(song));
+    player_status_free(&st);
+    snprintf(line, sizeof(line), "recovery: %s, item %I64u (song %s) at %I64d ms", why, id, song[0] ? song : "-", pos);
+    if (!player || !id) no = "nothing playing";
+    else if (!song[0] || !all_digits(song)) no = "not a catalogue song";
+    else if (album_hint && album_hint[0]) { lstrcpynA(album, album_hint, sizeof(album)); if (cc_hint && cc_hint[0]) lstrcpynA(cc, cc_hint, sizeof(cc)); }
+    else if (!song_recall(song, album, cc)) no = "album of the song unknown";
+    else if (automatic && getenv("AM_SUSPEND_RECOVERY") && !strcmp(getenv("AM_SUSPEND_RECOVERY"), "0"))
+        no = "off (AM_SUSPEND_RECOVERY=0); would reinsert the song";
+    else if (automatic && !paused && dur > 0 && dur - pos < 10000) no = "the item ends in under 10 s";
+    if (no) { LOG("%s: not run, %s", line, no); rstep(s, "not run", "result", no); return 0; }
+
+    req.cc = cc; req.album = album; req.song = song; req.single = 0;
+    before = queue_max_id();
+    play_enqueue(&req, &res, 0);
+    snprintf(v, sizeof(v), "%08lx", res.hr); rstep(s, res.found ? "Enqueue" : "Enqueue (not found)", "hresult", v);
+    if (res.found && SUCCEEDED(res.hr) && !res.queue_item_id)
+    {   /* it did not show up in time (a slow network): look a little longer, to be able to take it out */
+        MultiByteToWideChar(CP_ACP, 0, song, -1, wsong, ARRAY_SIZE(wsong));
+        for (t1 = GetTickCount(); !res.queue_item_id && GetTickCount() - t1 < 3000 && !api_quit_requested && !oslog_agent_lost; pump(100))
+        {   /* as play_enqueue: a rebuilt station can hold the same song under a new ID, never ours to take out */
+            res.queue_item_id = queue_find(wsong, before, &res.kind);
+            if (res.kind == QUEUE_AUTOPLAY) res.queue_item_id = 0;
+        }
+        if (!res.queue_item_id) res.kind = 0;
+    }
+    /* SkipNext only to the new item: after a failed Play Next it would skip to the real next song */
+    if (!res.found || FAILED(res.hr) || !res.queue_item_id || res.kind != QUEUE_NEXT_ADDED || api_quit_requested || oslog_agent_lost)
+    {
+        LOG("%s: failed, the song was not queued (%s, %08lx, item %I64u, section %d%s); not skipped", line, res.found ? "found" : "not found",
+            res.hr, res.queue_item_id, (int)res.kind, api_quit_requested || oslog_agent_lost ? ", stopping" : "");
+        if (res.found) rstep(s, "no new item, not skipped", "result", "ok");
+        if (!oslog_agent_lost) drop_copy(res.queue_item_id, line);
+        if (res.found && !res.queue_item_id && SUCCEEDED(res.hr)) LOG("%s: a copy of the song may remain in the queue", line);
+        return -1;
+    }
+    /* the item can have ended or moved on during the enqueue: then SkipNext would skip the wrong one */
+    player_status(&st);
+    if ((st.has_item ? st.queue_item_id : 0) != id)
+    {
+        player_status_free(&st);
+        LOG("%s: not run, the item changed meanwhile", line);
+        rstep(s, "not run", "result", "the item changed");
+        drop_copy(res.queue_item_id, line);
+        return 0;
+    }
+    if (!paused && st.position_ms != pos) { LOG("%s: the item moved on to %I64d ms meanwhile", line, st.position_ms); pos = st.position_ms; }
+    player_status_free(&st);
+    if (pos_cap >= 0 && pos > pos_cap) { LOG("%s: seeking back to %I64d ms, what was heard", line, pos_cap); pos = pos_cap; }
+    /* the new item starts at 0 ms and is heard for about half a second before the seek lands: muted until then */
+    if (pos >= 1000) rmute(s, player, TRUE);
+    t1 = GetTickCount();
+    rcall(s, player, "SkipNext", 17);
+    n = wait_new_item(id, t1);
+    if (n == res.queue_item_id)
+    {   /* a paused item goes on playing (a resume), as after /next */
+        wait_started(player, id, paused, &o);
+        if (o.id == n) { if (pos >= 1000) rseek(s, player, pos); rc = 1; }
+    }
+    if (pos >= 1000) rmute(s, player, FALSE);
+    if (rc != 1)
+    {
+        snprintf(v, sizeof(v), "item %I64u", o.id ? o.id : n);
+        rstep(s, "SkipNext landed on another item, not sought", "result", v);
+        LOG("%s: failed, SkipNext went to item %I64u instead of %I64u", line, o.id ? o.id : n, res.queue_item_id);
+        drop_copy(res.queue_item_id, line);
+        return current_item(NULL) == id ? -1 : -2;
+    }
+    recovery_count++; stale_item = 0; recovered_item = n;
+    loop_rearm(GetTickCount64());
+    loopw.pos0 = pos;
+    LOG("%s -> new item %I64u at %I64d ms (%lu ms)", line, n, o.pos, GetTickCount() - t0);
+    return 1;
+}
+
+/* POST /resume on the paused item a suspend left (stale_item): recover it instead of a plain Play, which plays ~1 s and then
+ * loops. Returns 1 when the request is answered; 0 for the plain resume (not stale, not paused, an /enqueue is running (the
+ * mark stays: the next /resume or the loop detector recovers it), the recovery did not run or failed with the old item
+ * still current). When the player was left on another item the answer is 500 with "recovered":false and its queueItemId. */
+static int resume_recover(struct sreq *r)
+{
+    int paused, rc; UINT64 id = current_item(&paused); struct rsteps *s;
+    if (!id || id != stale_item || !paused || server_enqueue_running()) return 0;   /* nested in an /enqueue: it must not be re-entered */
+    stale_item = 0;                                                     /* the first resume only */
+    if (!(s = calloc(1, sizeof(*s)))) return 0;
+    rc = recover_current("suspend", 1, NULL, NULL, -1, s);
+    free(s);
+    if (rc == 1) { reply(r, 200, "{\"ok\":true,\"hresult\":\"00000000\",\"recovered\":true}"); return 1; }
+    if (rc == -2)
+    {
+        char b[160]; UINT64 now = current_item(NULL);
+        snprintf(b, sizeof(b), "{\"ok\":false,\"recovered\":false,\"error\":\"the player moved to another item\",\"queueItemId\":\"%I64u\"}", now);
+        reply(r, 500, b);
+        return 1;
+    }
+    return 0;
+}
+
+#define PBT_SUSPEND 4
+#define PBT_RESUME 7   /* PBT_APMRESUMESUSPEND */
+static void api_debug_reset(struct sreq *r, void *player)
+{
+    static const char usage[] = "{\"ok\":false,\"error\":\"how=pauseplay|wake|alttracks|sleepwake|replay|stopplay|reinsert|sleep\"}";
+    char how[16], album[32], cc[8], song[32] = ""; struct rsteps s = { "", "", 0 };
+    struct player_status st; struct started o; DWORD t0 = GetTickCount(); HWND w = NULL;
+    UINT64 id; INT64 pos; int playing, h; const char *was;
+    static const char *const hows[] = { "pauseplay", "wake", "alttracks", "sleepwake", "replay", "stopplay", "reinsert", "sleep" };
+
+    srv_param(r, "how", how, sizeof(how)); srv_param(r, "album", album, sizeof(album)); storefront_param(r, cc);
+    for (h = 0; h < (int)ARRAY_SIZE(hows) && strcmp(how, hows[h]); h++) ;
+    if (h == (int)ARRAY_SIZE(hows)) { reply(r, 400, usage); return; }
+    if (h == 6 && album[0] && !all_digits(album)) { reply(r, 400, "{\"ok\":false,\"error\":\"album must be numeric\"}"); return; }
+    player_status(&st);
+    id = st.has_item ? st.queue_item_id : 0; pos = st.position_ms; playing = st.playing;
+    lstrcpynA(song, st.has_item ? ws(st.song_id) : "", sizeof(song));
+    was = state_name(&st);
+    player_status_free(&st);
+    if (!id) { reply(r, 409, "{\"ok\":false,\"error\":\"nothing playing\"}"); return; }
+    if (h == 6 && (!song[0] || !all_digits(song))) { reply(r, 409, "{\"ok\":false,\"error\":\"current item has no catalogue songId\"}"); return; }
+    if (h == 6 && !album[0] && !song_recall(song, album, cc)) { reply(r, 409, "{\"ok\":false,\"error\":\"album of the song unknown: give album=<id>\"}"); return; }
+    if ((h == 1 || h == 3 || h == 7) && !(w = agent_window())) { reply(r, 500, "{\"ok\":false,\"error\":\"agent window not found\"}"); return; }
+
+    switch (h)
+    {
+    case 0: rcall(&s, player, "Pause", 13); rcall(&s, player, "Play", 12); break;
+    case 1: rpost(&s, w, PBT_RESUME); break;
+    case 7: rpost(&s, w, PBT_SUSPEND); break;   /* before a host suspend; how=wake must follow after it */
+    case 2: rcall(&s, player, "UpdateAlternateTracks", 40); break;
+    case 3:   /* the app's designed sleep and wake: pause, suspend, resume, play (4 must always be followed by 7) */
+        if (playing) rcall(&s, player, "Pause", 13);
+        rpost(&s, w, PBT_SUSPEND); pump(500);
+        rpost(&s, w, PBT_RESUME); pump(500);
+        if (playing) { rcall(&s, player, "Play", 12); wait_started(player, 0, 0, &o); }
+        break;
+    case 4:   /* the same queue item again (waited for), then back to where it was if it restarted */
+    {
+        char v[16]; HRESULT err = S_OK, hr = queue_play_item_wait(id, &err); LONG alt0 = oslog_alt_tracks; DWORD t1 = GetTickCount();
+        int restarted = 0;
+        snprintf(v, sizeof(v), "%08lx", FAILED(hr) ? hr : err); rstep(&s, "PlayItem", "hresult", v);
+        /* the agent may treat the item as already current: proof of a restart is a position well before
+         * the old one, another item, or new alternate-track updates */
+        while (!restarted && GetTickCount() - t1 < START_SWITCH_MS)
+        {
+            INT64 p; UINT64 cur;
+            player_status(&st); cur = st.has_item ? st.queue_item_id : 0; p = st.position_ms; player_status_free(&st);
+            restarted = cur != id || p < pos - 1000 || oslog_alt_tracks != alt0;
+            if (!restarted) pump(50);
+        }
+        rstep(&s, restarted ? "restart seen" : "no restart seen", "result", "ok");
+        if (restarted)
+        {
+            wait_started(player, 0, 0, &o);
+            if (o.id == id) rseek(&s, player, pos);
+            else { snprintf(v, sizeof(v), "item %I64u", o.id); rstep(&s, "not sought", "result", v); }
+        }
+        break;
+    }
+    case 5:
+    {
+        DWORD t1;
+        rcall(&s, player, "Stop", 14);
+        for (t1 = GetTickCount(); GetTickCount() - t1 < 1000; pump(50))
+        {
+            int up;
+            player_status(&st); up = st.playing || st.paused; player_status_free(&st);
+            if (!up) break;
+        }
+        rcall(&s, player, "Play", 12); wait_started(player, 0, 0, &o);
+        if (o.id == id) rseek(&s, player, pos);
+        else { char v[32]; snprintf(v, sizeof(v), "item %I64u", o.id); rstep(&s, "Play started another item, not sought", "result", v); }
+        break;
+    }
+    case 6: recover_current("debug", 0, album, cc, -1, &s); break;   /* a new queue item for the same song, then skip to it */
+    }
+
+    player_status(&st);
+    {
+        char msg[1200]; UINT64 aid = st.has_item ? st.queue_item_id : 0; DWORD ms = GetTickCount() - t0;
+        snprintf(msg, sizeof(msg), "{\"ok\":true,\"how\":\"%s\",\"steps\":[%s],\"before\":{\"queueItemId\":\"%I64u\",\"positionMs\":%I64d,\"state\":\"%s\"},"
+                 "\"after\":{\"queueItemId\":\"%I64u\",\"positionMs\":%I64d,\"state\":\"%s\"},\"ms\":%lu}",
+                 how, s.json, id, pos, was, aid, st.position_ms, state_name(&st), ms);
+        LOG("API debug reset %s: item %I64u %s at %I64d ms -> %s -> item %I64u %s at %I64d ms (%lu ms)", how, id,
+            was, pos, s.log, aid, state_name(&st), st.position_ms, ms);
+        reply(r, 200, msg);
+    }
+    player_status_free(&st);
+    strcpy(reset_mark.how, how); reset_mark.t0 = GetTickCount64(); reset_mark.base = -1; reset_mark.active = 1;
+    loop_rearm(reset_mark.t0);
+}
+
 void api_handle(struct sreq *r)
 {
     void *player = get_player(), *act = NULL; char v[32]; HRESULT hr;
@@ -1019,6 +1451,7 @@ void api_handle(struct sreq *r)
     /* requests queued behind a /quit must not start anything: the engine is being stopped */
     if (api_quit_requested) { reply(r, 503, "{\"error\":\"the service is quitting\"}"); return; }
     if (!player) { reply(r, 503, "{\"error\":\"player not ready\"}"); return; }
+    if (!strcmp(r->path, "/resume") && resume_recover(r)) return;
     for (int i = 0; i < (int)ARRAY_SIZE(simple_cmds); i++)
         if (!strcmp(r->path, simple_cmds[i].path))
         {
@@ -1032,25 +1465,14 @@ void api_handle(struct sreq *r)
     else if (!strcmp(r->path, "/atmos")) api_atmos(r);
     else if (!strcmp(r->path, "/crossfade")) api_crossfade(r);
     else if (!strcmp(r->path, "/autoplay")) api_autoplay(r);
+    else if (!strcmp(r->path, "/debug/reset")) api_debug_reset(r, player);
     else if (!strcmp(r->path, "/enqueue")) api_enqueue(r);
     else if (!strcmp(r->path, "/dequeue")) api_dequeue(r);
     else if (!strcmp(r->path, "/move")) api_move(r);
     else if (!strcmp(r->path, "/shuffle") || !strcmp(r->path, "/repeat")) api_mode(r);
     else if (!strcmp(r->path, "/seek"))
     {
-        INT64 ticks = _atoi64(srv_param(r, "ms", v, sizeof(v))) * 10000;     /* TimeSpan: 100 ns units */
-        /* a seek while a track that was just started is still at 0 ms is answered and lost (seen
-         * with a /play and a /seek 16 ms after it): wait for it to start, 1.5 s at most */
-        struct player_status st; DWORD t1 = GetTickCount(); int waited = 0;
-        for (;;)
-        {
-            int starting;
-            player_status(&st); starting = st.has_item && st.playing && st.position_ms <= 0; player_status_free(&st);
-            if (!starting || GetTickCount() - t1 >= START_MOVE_MS) break;
-            waited = 1; pump(20);
-        }
-        if (waited) LOG("API seek: waited %lu ms for the track to start", GetTickCount() - t1);
-        hr = ((HRESULT (WINAPI *)(void *, INT64, boolean, void **))VT(player)[22])(player, ticks, FALSE, &act);
+        hr = player_seek(player, _atoi64(srv_param(r, "ms", v, sizeof(v))), &act);
         api_command(r, hr, act);
     }
     else if (!strcmp(r->path, "/volume"))

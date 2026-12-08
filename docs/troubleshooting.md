@@ -217,21 +217,28 @@ node, is the finding to report, with the `ampulse:` lines of `amd.log` at that t
 
 ## No sound after resuming
 
-Seen once after a long pause with a suspend in between: the stream was there and the position
-advanced, but nothing was heard; the next song played normally. If it happens, before you skip or
+The service now recovers from this by itself (`recovery:` log lines, `/status` `recoveries`, [architecture.md](architecture.md), "Recovery after a host suspend"); what follows is what it looks like when that did not run (`AM_SUSPEND_RECOVERY=0`, album unknown, failed).
+
+Seen 5 of 5 times after a host suspend of 18-21 min in a pause of 33-38 min (pauses up to 10 min without
+a suspend were fine; the suspend as the trigger is not proven): the stream is there and the position
+advances, but nothing is heard. The agent keeps reloading the item: every ~1.8 s a new
+`ampulse: stream N connected ... ended: ~130 writes, 1.7 s silent, peak 0.000`, and the service's own
+`oslog[1]: play> HandleAlternateTracksUpdateDict` lines twice per cycle. A seek does not help; a new
+`/play` does. `POST /debug/reset?how=...` ([api.md](api.md)) was used to try ways out: only `reinsert`
+brought the player back (`pauseplay`, `wake`, `alttracks`, `sleepwake` failed 5 of 5; `replay` stops the player, and
+Sidra skips the song). So `POST /debug/reset?how=reinsert` (`album=` optional) is the manual fix; read the `debug reset` log line. If it happens, before you skip or
 restart anything:
 
 1. Look at `amd.log` (or `amd.1.log` ... if the service was restarted since; `bin/amd` keeps five
-   runs) around the resume: the `clock:` line of a suspend, the `state:` lines, and the `ampulse:`
-   lines of the stream (`uncorked`, then `silent for 2 s while uncorked` means the agent writes
+   runs) around the resume: the `clock:` line of a suspend (and `bin/amctl status` `suspends`), the
+   `state:` lines (with the pause length), and the `ampulse:` lines of the stream (`uncorked`, then `silent for 2 s while uncorked` means the agent writes
    zeros; `no writes for 2 s while uncorked` means it writes nothing; `sink suspended` points at the
    audio server).
 2. Compare the stream with its sink: `pactl list sink-inputs` (corked? muted? which sink?) and a
    few seconds of each, `parec --monitor-stream=<index>` and `parec -d <sink>.monitor`. Sound on the
    stream but not on the sink points at the link or the device, not at the engine.
-3. Try, in this order, what brings it back, and report which one did: `bin/amctl pause` then
-   `resume`; a seek to the current position; moving the stream to another sink and back
-   (`pactl move-sink-input`); `next` then `previous`.
+3. Try, and report which one brought it back: `POST /debug/reset?how=reinsert` (the others in api.md did not in the tests);
+   moving the stream to another sink and back (`pactl move-sink-input`); `next` then `previous`.
 
 `dev/pausetest.sh` reproduces the case on a null sink and runs these steps itself, including a
 suspend that you start ([development.md](development.md)).
@@ -347,7 +354,16 @@ The service also logs, as `wrapper:` lines:
 | `API <command>[ <value>] -> <hresult> (<n> ms[, still running \| , async <status> <error>])[ during an enqueue]` | each `/pause`, `/resume`, `/stop`, `/previous`, `/next`, `/seek` (with `<ms> ms`) and `/volume` (with the value), once the app has run it. Quick `/volume` commands (a slider drag) are logged together, about 1 s after the last one, as `API volume <v> (the last of N quick ones)`; a failed or slow one, or one during an enqueue, gets its own line |
 | `state: playing\|paused\|stopped, item <queueItemId> (song <id>) at <ms> ms` | each change of the player state or the current item, checked once a second |
 | `heartbeat: tick <ms> ms, <state>, item <id> at <ms> ms, volume <v>` | at start, then every 10 minutes. The tick count (`GetTickCount64`, the clock Wine's `+timestamp` traces show) lets you match those traces to the wall time |
-| `clock: the wall clock moved N s more than the tick count (a host suspend?)`, `clock: the wall clock went back N s ...` | the wall clock and the tick count drifted apart by more than 10 s between two checks (250 ms apart) |
+| `clock: no main-loop pass for N s (a host suspend?), <state>, item <id> at <ms> ms` | no message-loop pass (`pump()`, which also runs in the handlers' waits) for 90 s or more, by the tick count or the wall clock: usually a host suspend (a modal prompt or a forward clock step also counts). Counted in `/status` `suspends` |
+| `clock: the wall clock went back N s against the tick count` | the wall clock stepped back by more than 10 s (NTP, manual change) |
+| `state: ... , after N s paused, M suspend(s) meanwhile` | a pause ended: its length and the suspends in it |
+| `play: item <id> reloads (N alternate-track updates in 6 s, ...): the silent loop?` | the agent reloads the playing item over and over (4 or more alternate-track updates in 6 s; counted from the service's own oslog hook, no `AM_AGENT_OSLOG` needed), as in "No sound after resuming" |
+| `recovery: <suspend\|loop\|debug>, item <id> (song <id>) at <ms> ms -> new item <id> at <ms> ms (<n> ms)` | the song was queued again and skipped to after a suspend (the first `/resume` of an item paused at the suspend), after the loop line above (once per item), or by `/debug/reset?how=reinsert`. Counted in `/status` `recoveries`; the new item is a different `queueItemId` |
+| `recovery: <why>, item <id> (song <id>) at <ms> ms: not run, <reason>` | `nothing playing`, `not a catalogue song`, `album of the song unknown` (no `/play`, `/enqueue` or `next=` named the song since the service started, or 64 songs ago), or `off (AM_SUSPEND_RECOVERY=0); would reinsert the song`. Plain playback goes on |
+| `recovery: <why>, ...: failed, ...` | the song could not be queued (nothing skipped), or SkipNext went to another item. The new item is then taken out again (`the new item N was taken out again`); `a copy of the song may remain` when it never showed up. Also `not run, the item changed meanwhile`, `not run, the item ends in under 10 s` |
+| `recovery: loop, item <id>: not run, already recovered once` | the loop came back on the recovered item (or one tried before): only logged |
+| `recovery: suspend, item <id> plays without reloads: mark cleared` | the item paused at a suspend was resumed plainly (a `/resume` that arrived during an `/enqueue`) and played 6 s without the loop: its next resume is a plain one again |
+| `API debug reset <how>: ...`, `debug reset <how>: ... still reloading\|no reloads` | a `/debug/reset` test and its verdict 9 s later |
 | `SERVE volume <v> restored` | at start, the last `/volume` of an earlier run set again |
 | `volume <v> set again after playback started (it was <x>, try <n>)` | a playing item at another level than the saved volume (up to 3 tries per item) |
 

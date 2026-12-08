@@ -14,6 +14,8 @@ UINT32 queue_list(int history_max, page_item_cb cb, void *ctx);
 UINT64 queue_item_id(IInspectable *item);
 /* PlayQueue.PlayPlayQueueItemAsync: jump to that item */
 HRESULT queue_play_item(UINT64 id);
+/* the same, waited for (5 s at most, pumping); *err is the async error */
+HRESULT queue_play_item_wait(UINT64 id, HRESULT *err);
 /* PlayQueue.DeletePlayQueueItemsAsync: remove those items (started, not awaited) */
 HRESULT queue_delete(const UINT64 *ids, UINT32 n);
 /* PlayQueue.MovePlayQueueItemsAsync: move the items right BEFORE item `before` (the call inserts before

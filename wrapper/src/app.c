@@ -36,11 +36,29 @@ void *g_sp, *g_main_vm;
  * menu /enqueue uses). Nothing is ever on the clipboard here. */
 static unsigned char no_clipboard_content(void) { return 0; }
 
+volatile INT64 pump_gap_ms; FILETIME pump_gap_at;
+
+/* a stretch of SUSPEND_GAP_MS or more between two iterations, by the tick count or the wall clock
+ * (Wine's tick count can run on through a suspend: 1639 s of ticks over 1639 s of wall time seen) */
+static void pump_watch(void)
+{
+    static ULONGLONG last_tick; static INT64 last_wall; FILETIME ft; ULONGLONG tick = GetTickCount64(); INT64 wall;
+    GetSystemTimeAsFileTime(&ft);
+    wall = (INT64)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000);
+    if (last_tick)
+    {
+        INT64 dt = (INT64)(tick - last_tick), dw = wall - last_wall, gap = dt > dw ? dt : dw;
+        if (gap >= SUSPEND_GAP_MS && gap > pump_gap_ms) { pump_gap_at = ft; pump_gap_ms = gap; }
+    }
+    last_tick = tick; last_wall = wall;
+}
+
 void pump(DWORD ms)
 {
     DWORD end = GetTickCount() + ms; int left; MSG msg;
     while ((int)(end - GetTickCount()) > 0)
     {
+        pump_watch();
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         dialogs_process();
         server_process();

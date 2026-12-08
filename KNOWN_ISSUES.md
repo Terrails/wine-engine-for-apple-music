@@ -53,6 +53,19 @@ with AAC, `queue=single` and autoplay on. `/play` notices and plays the song aga
 retry (Sidra does). Keep `amd.log` with `AM_AGENT_OSLOG=play` if it happens;
 `AMD_WINEDEBUG=err,fixme,warn+amshim` shows whether the lease HTTP request failed in amshim.
 
+### Silence after resuming from a long pause with a suspend
+
+After a host suspend of 18-21 min in a pause of 33-38 min (5 of 5 times; pauses up to 10 min without a
+suspend were fine) a resume plays about 1 s, then `positionMs` advances in silence: the agent reloads the item
+every ~1.8 s (`ampulse: stream N ... peak 0.000`). A seek does not help; playing a song again does.
+Recovered automatically (5 of 5 real suspends needed it): the service queues the song again, skips to
+it and seeks back (`recovery:` log lines, `/status` `recoveries`; [docs/architecture.md](docs/architecture.md),
+"Recovery after a host suspend"). The same recovery runs once when the loop detector fires, which also
+covers a long pause without a suspend (untested). What remains: a gap of about 2 s at the resume, a new
+`queueItemId` for the song, and no recovery when the song's album is unknown (the service has seen no
+`/play`, `/enqueue` or `next=` with it) or with `AM_SUSPEND_RECOVERY=0`. See "No sound after resuming" in
+[docs/troubleshooting.md](docs/troubleshooting.md).
+
 ### Audio clicks in long sessions are not ruled out
 
 **Workaround:** keep the default `PULSE_LATENCY_MSEC`; look for `ampulse:` underflow lines in `amd.log`

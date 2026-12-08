@@ -14,7 +14,7 @@ static CRITICAL_SECTION srv_cs;
 static CRITICAL_SECTION_DEBUG srv_cs_debug = { 0, 0, &srv_cs, { &srv_cs_debug.ProcessLocksList, &srv_cs_debug.ProcessLocksList }, 0, 0, { 0 } };
 static CRITICAL_SECTION srv_cs = { &srv_cs_debug, -1, 0, 0, 0, 0 };
 static char srv_token[65];
-static int srv_busy;
+static int srv_busy, srv_hold;
 static DWORD srv_main_tid;
 static server_handler srv_handler;
 
@@ -362,8 +362,11 @@ static DWORD WINAPI srv_thread(void *arg)
  * waiting, and the main loop stops playback once it has returned. During /play, /next and the rest
  * nothing is taken: /status must not show the previous track while a /play is changing it, and
  * their own pause and play (wait_started()) must not meet a client's. */
+void server_hold(int on) { srv_hold = on; }
+
 void server_process(void)
 {
+    if (srv_hold) return;
     for (;;)
     {
         struct sreq *r; int nested = srv_busy;

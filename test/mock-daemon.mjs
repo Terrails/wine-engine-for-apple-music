@@ -80,7 +80,7 @@ function statusObject() {
   const st = { ready: now() >= readyAt, signedIn: true, playing, paused, volume: vol, quality, atmos, shuffle, repeat,
     nowPlaying: cur ? { title: cur.title, songId: cur.id, artist: cur.artist, album: cur.album, genre: cur.genre, releaseDate: cur.date,
       format: known ? 'lossless' : 'unknown', sampleRate: known ? '44.1' : '', bitDepth: known ? '16' : '', positionMs: Math.round(shown()), durationMs: cur.dur } : null,
-    agentHung: !!hung, agentPhase: hung };
+    agentHung: !!hung, agentPhase: hung, suspends: 0, lastSuspend: null, recoveries: 0 };
   if (seamless) {
     if (st.nowPlaying) st.nowPlaying.queueItemId = cur.qid || '';
     const up = cur ? [...upNext.map((t) => ({ t, section: 'next-added' })), ...(autoplay ? [{ t: autoItem(), section: 'autoplay' }] : [])] : [];

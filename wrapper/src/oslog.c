@@ -73,6 +73,7 @@ static int oslog_asl_log(void *client, void *aslmsg, int level, const char *form
 }
 
 volatile LONG oslog_agent_lost;
+volatile LONG oslog_alt_tracks;
 
 static void oslog_emit(int type, struct oslog_sv *fmt, va_list ap, int formatted)
 {
@@ -88,6 +89,8 @@ static void oslog_emit(int type, struct oslog_sv *fmt, va_list ap, int formatted
     f[n] = 0;
     oslog_format(msg, sizeof(msg), f, ap, formatted);
     out("oslog[%d]: %s", type, msg);
+    /* counted for the silent-loop detector (api_idle): the agent's player reloads the item every ~1.8 s in it */
+    if (strstr(f, "HandleAlternateTracksUpdateDict - audible")) InterlockedIncrement(&oslog_alt_tracks);
     /* the app does not relaunch its agent; the daemon exits on this so that it gets restarted */
     if (strstr(f, "exited unexpectedly") || strstr(f, "Agent failure") ||
         (strstr(msg, "create_instance(") && strstr(msg, "IAMPLibrary") && strstr(msg, "failed")))

@@ -92,6 +92,18 @@ HRESULT queue_play_item(UINT64 id)
     return queue_done(hr, act);
 }
 
+/* the same, waited for (5 s at most); *err is the async error */
+HRESULT queue_play_item_wait(UINT64 id, HRESULT *err)
+{
+    void *q = play_queue(), *act = NULL; HRESULT hr;
+    *err = S_OK;
+    if (!q) return E_FAIL;
+    hr = ((HRESULT (WINAPI *)(void *, UINT64, void **))VT(q)[13])(q, id, &act);   /* PlayPlayQueueItemAsync */
+    IUnknown_Release((IUnknown *)q);
+    if (SUCCEEDED(hr) && act) await_async(act, 5, 100, err);
+    return queue_done(hr, act);
+}
+
 HRESULT queue_delete(const UINT64 *ids, UINT32 n)
 {
     void *q, *vec, *act = NULL; HRESULT hr;

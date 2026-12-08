@@ -415,6 +415,41 @@ separate app preferences, while the ApplicationData settings (registry) are shar
 
 ## Design notes: why it works this way
 
+### Recovery after a host suspend: queue the song again
+
+After a host suspend, resuming a paused lossless/hi-res item (CMPlayer) plays ~1 s and then the agent reloads the item
+every ~1.8 s with silent streams, for ever, while `/status` says playing (5 of 5 suspends of 18-21 min, item paused
+33-38 min; pauses up to 10 min without a suspend are fine). Tried on the looping item, all in vain: pause and play, a
+WM_POWERBROADCAST resume (7) to the agent's hidden window, `UpdateAlternateTracks`, suspend (4) then resume (7), and
+suspend (4) *before* the host suspend with the resume after it (the agent never logged `cm> clearing item for sleep`).
+`PlayPlayQueueItemAsync` on the same item stopped the player, and Sidra took that for the end of the song. What works is a
+**new queue item** for the song: Play Next of the same song and album (the context menu, as `/enqueue`), SkipNext, wait
+for the new item and its start, seek back to the saved position (only if that song is current). The player is muted
+(IPlayer SetMuteAsync, slot 28) from before the SkipNext until the seek, or its first half second of the song's start is
+heard (seen in the first live test). Audio is back ~2 s later,
+the items queued after it stay, and Sidra follows because it matches the engine's track by `songId`.
+
+`recover_current()` (api.c) does it, for `/debug/reset?how=reinsert` too. It needs the album, which the status does not
+have: `song_remember()` keeps `song`, `album`, `storefront` of the last 64 songs from `/play`, `/enqueue` and `next=`,
+all of which Sidra sends with the album. Without it nothing special happens. Triggers:
+
+- **Suspend** (`api_idle()` notices it from `pump_gap_ms`): a paused current item becomes `stale_item`. The first
+  `/resume` on it runs the recovery instead of Play (`resume_recover()`, in the request, so the answer waits for it),
+  the new item is started playing. Not while an `/enqueue` runs (a nested `/resume` would re-enter the enqueue code): the
+  plain resume runs and the mark stays. A playing item is not touched by the mark; whether it loops was not tested, so
+  the detector decides. Another item clears the mark.
+- **Loop** (the detector in `api_idle()`): the same recovery once per item, from `api_idle()` with `server_hold()` so that no
+  request runs inside it (its waits pump, which serves requests); if the loop comes back on the item it made, it only logs.
+  It seeks back to where the audio stopped (the position at the start plus 1 s), not to where the detector fired, and does
+  not run within 10 s of the item's end. This also covers a long pause without a suspend.
+
+Safety: the position is read again right before SkipNext, and nothing is skipped if the current item is no longer the
+one being recovered (it ended while the song was being queued); a new item that did not become current is deleted
+again, so a failure leaves no second copy. The recovery takes 3-6 s, up to ~30 s on a bad network; requests wait.
+
+`AM_SUSPEND_RECOVERY=0` turns both off (they log what they would do). The enqueue failing, or the new item not being
+next-added, means no skip: the song keeps playing as before.
+
 ### Audio client fixes for fast track switching
 
 Without these, quick track switches killed the agent or the service within 5–30 switches.
